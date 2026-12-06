@@ -2,13 +2,14 @@
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 5, 2),
+    "version": (0, 6, 0),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
     "description": "粉紫环丝、背景引力偏折和可切换照明",
     "category": "Add Mesh",
 }
 
+import math
 import bmesh
 import bpy
 from bpy.props import FloatProperty
@@ -18,24 +19,25 @@ DEFAULT_DIAMETER = 1.6
 BAND_WIDTH, WIDTH_VARIATION = .047, .020
 CREST = 1.12
 HALO = .065
-# Midpoint of the outermost detectable glow on the two opposite sides.
-FAN_OUTWARD = .042
-VISIBLE = CREST + (HALO + FAN_OUTWARD + .042 + 3*.0045)/2
-CORE_SHELL = 1.25
+VISIBLE = CREST + HALO
+CORE_SHELL = 1.33
 LENS, K, TAPER_START = 1.72, .105, 1.34
 # Adjacent optical surfaces put both deflections at the same depth. The
 # slightly nearer main carrier makes the wall mapping increase at the join.
 CARRIER = LENS + .002
 DEFAULT_GRAVITY = .32
 DEFAULT_CLEAR = .12  # slider value; the shader uses its cube (.12**3 ~ .0017)
+DEFAULT_RING_ANGLE = 225.0  # picture-space angle (deg): 0 = top, clockwise
+DEFAULT_RING_THICKNESS = 1.0
 CONTACT_B = 1.13
 LAMP_B = 1.40
 IOR = 1.6
 BASE_WATTS = 320.0
 TAG = "black_hole_010"
-ROLE = "bh_role_050"
-MATERIAL_TAG = "black_hole_optics_051"
+ROLE = "bh_role_060"
+MATERIAL_TAG = "black_hole_optics_060"
 BRIGHT, CLEAR, LIGHT, GRAVITY = "bh_brightness", "bh_transparency", "bh_illuminate", "bh_gravity"
+RING_ANGLE, RING_THICKNESS = "bh_ring_angle", "bh_ring_thickness"
 
 
 class Graph:
@@ -106,14 +108,11 @@ class Graph:
         return self.scalar("MULTIPLY", v("LENGTH", closest), VISIBLE), closest
 
 
-def dispersion(g, b, fan, radial_direction):
+def dispersion(g, b, fan, cross, thickness):
     """Add coloured radiance in linear RGB before Cycles applies the view transform."""
     m, v = g.scalar, g.vector
-    radial = m("SUBTRACT", b, CREST)
-    spread = m("MULTIPLY",fan,m("ADD",.38,m("MULTIPLY",.62,fan)))
-
-    def shifted(offset):
-        return m("SUBTRACT", radial, m("MULTIPLY", offset + FAN_OUTWARD, spread))
+    t = m("MAXIMUM", thickness, .05)
+    radial = m("DIVIDE", m("SUBTRACT", b, CREST), t)
 
     def lobe(delta, width, label):
         # Compact approximation to a Gaussian, width measured at half maximum.
@@ -121,42 +120,61 @@ def dispersion(g, b, fan, radial_direction):
         return g.ramp(x, [(0,1),(.16,.85),(.333,.50),(.55,.15),(.78,.022),(1,0)], label)
 
     total = (0,0,0)
-    for name, offset, tight, wide, energy, rgb in [
-        ("黄绿", -.072, .0035, .0060, 7, (.105,1,.002)),
-        ("青",   -.058, .0050, .009, 6, (.001,1,.72)),
-        ("冰蓝", -.025, .0065, .013, 4.6, (.30,.52,1)),
-        ("珍珠粉",-.010, .0045, .013, 8, (1,.21,.42)),
-        ("玫红",  .006, .0052, .013, 12,(1,.003,.23)),
-        ("丁香紫",.021, .0040, .009, 7, (.73,.036,1)),
-        ("天青",  .042, .0038, .0045, 5, (.001,.74,1)),
+    # Outer white-pink stays on the circle (offset ~0); inner spectral threads
+    # peel progressively inward on the limited split segment, staying thin and saturated.
+    # Tight (fan=0): all 7 overlap near r=0 and sum to an incandescent white core.
+    # Split (fan=1): outer cyan lip + vivid pink/magenta ribbon, a clean translucent valley,
+    # then a crisp glowing cyan -> emerald -> yellow-green inner arc.
+    for name, tight_off, split_off, tight_w, split_w, e_tight, e_split, rgb in [
+        ("天青外丝",  .0015,  .0085, .0026, .0020,  5.5,  4.2, (.01, .76, 1.0)),
+        ("白粉主芯",  .0000,  .0000, .0038, .0026, 15.0,  6.2, (1.0, .30, .70)),
+        ("玫红主带",  .0004, -.0078, .0040, .0036, 13.0,  8.8, (1.0, .01, .34)),
+        ("丁香紫丝", -.0016, -.0168, .0036, .0025,  8.5,  3.6, (.68, .10, 1.0)),
+        ("冰蓝细丝", -.0032, -.0255, .0034, .0022,  6.5,  2.0, (.10, .50, 1.0)),
+        ("青光细线", -.0040, -.0510, .0034, .0022,  8.0,  4.8, (.005, .94, .98)),
+        ("黄绿内线", -.0028, -.0635, .0032, .0021,  8.0,  5.0, (.32, 1.0, .01)),
     ]:
-        width = m("ADD", tight, m("MULTIPLY", wide-tight, fan))
-        # Widening conserves the area under each band's radial profile.
-        strength = m("DIVIDE", energy*tight, width)
-        weight = m("MULTIPLY", strength, lobe(shifted(offset), width, name))
+        off = m("ADD", tight_off, m("MULTIPLY", split_off - tight_off, fan))
+        width = m("ADD", tight_w, m("MULTIPLY", split_w - tight_w, fan))
+        energy = m("ADD", e_tight, m("MULTIPLY", e_split - e_tight, fan))
+        weight = m("MULTIPLY", energy, lobe(m("SUBTRACT", radial, off), width, name))
         total = v("ADD", total, v("SCALE", rgb, weight))
 
-    for offset, rgb in [(-.014,(.85,1,1.5)), (.020,(.56,1.05,1.7))]:
-        ridge = lobe(shifted(offset), .0015, "粉带内的高光")
-        total = v("ADD", total, v("SCALE", rgb, m("MULTIPLY",fan,ridge)))
+    # Razor-thin pale highlight striations riding inside the outer pink ribbon on the split arc.
+    for offset, rgb in [(-.0022, (1.0, .90, 1.15)), (-.0108, (.65, .88, 1.25))]:
+        ridge = lobe(m("SUBTRACT", radial, m("MULTIPLY", offset, fan)), .0012, "粉带内的高光")
+        total = v("ADD", total, v("SCALE", rgb, m("MULTIPLY", m("MULTIPLY", fan, 2.4), ridge)))
 
-    outer = shifted(.042)
-    outer_distance = m("MAXIMUM", outer, m("MULTIPLY", outer, -2.6))
-    halo = g.ramp(m("DIVIDE",outer_distance,HALO),
+    # Soft additive glow sheaths around the outer pink ribbon and inner cyan-green arc.
+    pink_sheath = lobe(m("SUBTRACT", radial, m("MULTIPLY", -.0045, fan)), .011, "粉带柔光")
+    total = v("ADD", total, v("SCALE", (1.0, .04, .44), m("MULTIPLY", m("MULTIPLY", fan, 2.1), pink_sheath)))
+    green_sheath = lobe(m("SUBTRACT", radial, m("MULTIPLY", -.0575, fan)), .0085, "绿线柔光")
+    total = v("ADD", total, v("SCALE", (.05, .98, .28), m("MULTIPLY", m("MULTIPLY", fan, 1.1), green_sheath)))
+
+    # Soft outer additive glow stays active around the whole circle (vivid pink-magenta on split too).
+    outer_distance = m("MAXIMUM", radial, m("MULTIPLY", radial, -2.6))
+    halo = g.ramp(m("DIVIDE", outer_distance, HALO),
                   [(0,1),(.15,.70),(.42,.19),(.70,.033),(1,0)], "贴边外晕")
-    total = v("ADD",total,v("SCALE",(6.2,.22,2.05),m("MULTIPLY",halo,m("POWER",m("SUBTRACT",1,fan),5))))
-    inner = shifted(-.074)
-    inside_distance = m("MAXIMUM", m("MULTIPLY",inner,-1), m("MULTIPLY",inner,2))
-    haze = g.ramp(m("DIVIDE",inside_distance,.102),
+    halo_col = v("ADD", v("SCALE", (6.6, .44, 2.35), m("SUBTRACT", 1, fan)),
+                        v("SCALE", (6.2, .08, 2.55), fan))
+    total = v("ADD", total, v("SCALE", halo_col, halo))
+
+    # Inner soft haze: violet on the tight rim, shifting gently with the inner green arc on split.
+    inner = m("SUBTRACT", radial, m("MULTIPLY", -.0635, fan))
+    inside_distance = m("MAXIMUM", m("MULTIPLY", inner, -1), m("MULTIPLY", inner, 2))
+    haze = g.ramp(m("DIVIDE", inside_distance, .095),
                   [(0,1),(.17,.69),(.40,.24),(.73,.045),(1,0)], "内侧紫雾")
-    total = v("ADD",total,v("SCALE",v("ADD",v("SCALE",(.34,.31,.98),m("SUBTRACT",1,fan)),v("SCALE",(.04,.34,.12),fan)),haze))
-    ice = lobe(m("ADD",inner,.010),.009,"冰青内肩")
-    across = v("DOT_PRODUCT", radial_direction, (.893,0,.45))
-    fringe = g.ramp(m("ADD",.5,m("MULTIPLY",across,.5)),
-                    [(0,(.90,.16,.56)),(.44,(.32,.34,.84)),(.63,(.025,.89,1)),(1,(.54,.20,.95))],
+    haze_col = v("ADD", v("SCALE", (.34, .30, 1.0), m("SUBTRACT", 1, fan)),
+                        v("SCALE", (.05, .36, .14), fan))
+    total = v("ADD", total, v("SCALE", haze_col, haze))
+
+    # Crisp cyan/violet inner fringe on the tight rim, with gentle hue drift along the arc.
+    ice = lobe(m("ADD", radial, .008), .0080, "冰青内肩")
+    fringe = g.ramp(m("ADD", .5, m("MULTIPLY", cross, .5)),
+                    [(0,(.90,.14,.56)),(.44,(.28,.32,.92)),(.63,(.015,.90,1)),(1,(.52,.18,.98))],
                     "沿弧变色的内肩")
-    total = v("ADD",total,v("SCALE",fringe,m("MULTIPLY",3.8,m("MULTIPLY",ice,m("SUBTRACT",1,fan)))))
-    return total, shifted(.027)
+    total = v("ADD", total, v("SCALE", fringe, m("MULTIPLY", 4.4, m("MULTIPLY", ice, m("SUBTRACT", 1, fan)))))
+    return total
 
 
 def contact_hue(g, direction, signed):
@@ -174,9 +192,25 @@ def core_shader(g):
     geo = g.node("ShaderNodeNewGeometry", "正面交点")
     b, closest = g.ray_coordinates(geo)
     radial = v("NORMALIZE", closest)
-    side = v("DOT_PRODUCT", radial, (-.45, 0, .893))
-    fan = g.ramp(m("MULTIPLY",.5,m("SUBTRACT",1,side)),[(.424,0),(.576,1)],"沿弧展开")
-    width = m("SUBTRACT",BAND_WIDTH+WIDTH_VARIATION,m("MULTIPLY",2*WIDTH_VARIATION,fan))
+
+    # Picture-space direction of the ray around the black hole's centre.
+    # Camera space has +X right and +Y up; 0 deg = top (+Y), increasing clockwise.
+    closest_cam = g.transform(closest, "OBJECT", "CAMERA", "VECTOR")
+    cam_xy = g.node("ShaderNodeSeparateXYZ", "画面方位", [(0, closest_cam)])
+    rx, ry = cam_xy.outputs["X"], cam_xy.outputs["Y"]
+    rlen = m("MAXIMUM", m("SQRT", m("ADD", m("MULTIPLY", rx, rx), m("MULTIPLY", ry, ry))), 1e-6)
+    ux, uy = m("DIVIDE", rx, rlen), m("DIVIDE", ry, rlen)
+    phi = m("MULTIPLY", g.attribute(RING_ANGLE), math.pi / 180.0)
+    tx, ty = m("SINE", phi), m("COSINE", phi)
+    align = m("ADD", m("MULTIPLY", ux, tx), m("MULTIPLY", uy, ty))
+    cross = m("SUBTRACT", m("MULTIPLY", ux, ty), m("MULTIPLY", uy, tx))
+
+    # Limited split segment (<= 1/4 circle) centred at RING_ANGLE, peaking at align = 1.
+    fan_t = m("DIVIDE", m("SUBTRACT", align, .66), .34)
+    fan = g.ramp(fan_t, [(0,0),(.25,.05),(.50,.24),(.75,.62),(1,1)], "局部平滑展开")
+
+    # Strand band thick side follows the same picture-space angle.
+    width = m("ADD", BAND_WIDTH, m("MULTIPLY", WIDTH_VARIATION, align))
     u = m("DIVIDE", m("SUBTRACT", b, 1), width)
     orbit = v("SCALE", radial, 1.16)
 
@@ -196,8 +230,9 @@ def core_shader(g):
     trans = g.shader("BsdfTransparent", "透过")
     eye = g.transform((0,0,0), "CAMERA", "OBJECT")
     inside = m("LESS_THAN", v("LENGTH", eye), CARRIER/VISIBLE)
-    outer, signed = dispersion(g, b, fan, radial)
-    cover = g.ramp(m("ADD", .5, m("MULTIPLY", signed, 58)),
+    outer = dispersion(g, b, fan, cross, g.attribute(RING_THICKNESS))
+    # Keep the dark disc's opacity boundary on a single clean circle at b = CREST.
+    cover = g.ramp(m("ADD", .5, m("MULTIPLY", m("SUBTRACT", b, CREST), 58)),
                    [(0,1),(1,0)], "外缘透射过渡")
     depth = g.ramp(b, [(0,(.46,.19,.31)),(.68,(.50,.20,.36)),
                       (.88,(.67,.26,.55)),(1,(.84,.36,.78))], "酒紫透射")
@@ -219,12 +254,12 @@ def core_shader(g):
                  [(.26,.19),(.48,.56),(.75,1)], "局部渐弱")
     shoulder = g.ramp(signal, [(.15,0),(.43,.045),(.68,.28),(.88,.63)], "丝边柔光")
     onset = g.ramp(u, [(0,0),(.045,1)], "内侧亮丝起伏")
-    gain = m("MULTIPLY", m("ADD", .76, m("MULTIPLY", .47, side)), envelope)
+    gain = m("MULTIPLY", m("ADD", .76, m("MULTIPLY", .47, align)), envelope)
     gain = m("MULTIPLY", gain, m("MULTIPLY", hot, onset))
     strands = v("ADD", v("SCALE",(1.38,.52,.99),lines),
                        v("SCALE",(.23,.014,.35),shoulder))
     combined = v("ADD", ring, v("SCALE",strands,m("MULTIPLY",gain,.055)))
-    combined = v("ADD", combined, v("SCALE",outer,m("ADD",.83,m("MULTIPLY",.17,side))))
+    combined = v("ADD", combined, outer)
     brightness = g.attribute(BRIGHT)
     light = g.shader("Emission", "芯光与内部深度", v("ADD",
         v("SCALE",combined,brightness),v("SCALE",volume,m("MULTIPLY",cover,m("SUBTRACT",1,clear)))), 1)
@@ -321,7 +356,7 @@ def light_profile(lamp, sphere):
 
 
 def shared_material(role, name, builder):
-    label = "黑洞 · " + name + " 0.5.2"
+    label = "黑洞 · " + name + " 0.6.0"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(MATERIAL_TAG) == role:
         return original
@@ -367,7 +402,8 @@ def set_diameter(obj, value):
 
 
 def sphere_for(obj):
-    if obj and (obj.get(ROLE) or obj.get("bh_role_040") or obj.get("bh_role_030") or (obj.type == "LIGHT" and obj.get(TAG))):
+    if obj and (obj.get(ROLE) or obj.get("bh_role_050") or obj.get("bh_role_040") or obj.get("bh_role_030")
+                or (obj.type == "LIGHT" and obj.get(TAG))):
         obj = obj.parent
     return obj if obj and obj.type == "MESH" and obj.get(TAG) else None
 
@@ -416,6 +452,12 @@ class BLACKHOLE_OT_add(bpy.types.Operator):
         sphere.id_properties_ui(CLEAR).update(min=0, max=1, description="0 全黑，越往右越透出背后的东西")
         sphere[GRAVITY] = DEFAULT_GRAVITY
         sphere.id_properties_ui(GRAVITY).update(min=0, max=1, description="使光环外的背景弯曲")
+        sphere[RING_ANGLE] = DEFAULT_RING_ANGLE
+        sphere.id_properties_ui(RING_ANGLE).update(
+            min=0.0, max=360.0, description="光环展开段在画面中的位置（0° 在上方，顺时针增加）")
+        sphere[RING_THICKNESS] = DEFAULT_RING_THICKNESS
+        sphere.id_properties_ui(RING_THICKNESS).update(
+            min=0.1, soft_min=0.3, soft_max=3.0, max=5.0, description="光环宽度与分色展开的整体倍率")
         sphere[LIGHT] = True
 
         shell = mesh_object("引力壳", ball("黑洞 · 透镜", LENS), "lens", lens_shader, sphere)
@@ -462,12 +504,19 @@ class BLACKHOLE_PT_panel(bpy.types.Panel):
             layout.prop(obj, f'["{CLEAR}"]', text="内部透明度", slider=True)
             if GRAVITY in obj:
                 layout.prop(obj, f'["{GRAVITY}"]', text="引力", slider=True)
+            if RING_ANGLE in obj:
+                layout.prop(obj, f'["{RING_ANGLE}"]', text="光环位置", slider=True)
+            if RING_THICKNESS in obj:
+                layout.prop(obj, f'["{RING_THICKNESS}"]', text="光环厚度", slider=True)
             layout.prop(obj, f'["{LIGHT}"]', text="照亮周围")
-            hint = "旋转物体可改变光环厚的一侧"
-            if GRAVITY not in obj:
+            if RING_ANGLE in obj:
+                hint = "光环位置按画面角度，0° 在上方"
+            elif GRAVITY not in obj:
                 hint = "旋转物体可改变光环亮的一侧"
             elif any(c.get("bh_role_030") for c in obj.children):
                 hint = "旋转物体可改变盘面角度"
+            else:
+                hint = "旋转物体可改变光环厚的一侧"
             layout.label(text=hint)
 
 
