@@ -2,7 +2,7 @@
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 5, 1),
+    "version": (0, 5, 2),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
     "description": "粉紫环丝、背景引力偏折和可切换照明",
@@ -27,7 +27,7 @@ LENS, K, TAPER_START = 1.72, .105, 1.34
 # slightly nearer main carrier makes the wall mapping increase at the join.
 CARRIER = LENS + .002
 DEFAULT_GRAVITY = .32
-DEFAULT_CLEAR = .0015
+DEFAULT_CLEAR = .12  # slider value; the shader uses its cube (.12**3 ~ .0017)
 CONTACT_B = 1.13
 LAMP_B = 1.40
 IOR = 1.6
@@ -201,7 +201,8 @@ def core_shader(g):
                    [(0,1),(1,0)], "外缘透射过渡")
     depth = g.ramp(b, [(0,(.46,.19,.31)),(.68,(.50,.20,.36)),
                       (.88,(.67,.26,.55)),(1,(.84,.36,.78))], "酒紫透射")
-    clear = g.attribute(CLEAR)
+    # Perceptual slider: the cube spreads the useful dark range over the whole bar.
+    clear = m("POWER", g.attribute(CLEAR), 3)
     depth = v("ADD", v("SCALE",depth,m("SUBTRACT",1,clear)),v("SCALE",(1,1,1),clear))
     tint = v("ADD", v("SCALE", (1,1,1), m("SUBTRACT",1,cover)),
              v("SCALE",depth,m("MULTIPLY",cover,clear)))
@@ -320,7 +321,7 @@ def light_profile(lamp, sphere):
 
 
 def shared_material(role, name, builder):
-    label = "黑洞 · " + name + " 0.5.1"
+    label = "黑洞 · " + name + " 0.5.2"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(MATERIAL_TAG) == role:
         return original
@@ -412,7 +413,7 @@ class BLACKHOLE_OT_add(bpy.types.Operator):
         sphere[BRIGHT] = 1.0
         sphere.id_properties_ui(BRIGHT).update(min=0, soft_max=4)
         sphere[CLEAR] = DEFAULT_CLEAR
-        sphere.id_properties_ui(CLEAR).update(min=0, max=1)
+        sphere.id_properties_ui(CLEAR).update(min=0, max=1, description="0 全黑，越往右越透出背后的东西")
         sphere[GRAVITY] = DEFAULT_GRAVITY
         sphere.id_properties_ui(GRAVITY).update(min=0, max=1, description="使光环外的背景弯曲")
         sphere[LIGHT] = True
