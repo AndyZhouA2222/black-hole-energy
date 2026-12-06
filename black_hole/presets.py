@@ -1,4 +1,4 @@
-"""Constants, enums, and presets for 黑洞能源 0.7.0."""
+"""Constants, enums, and presets for 黑洞能源 0.7.1."""
 
 DEFAULT_DIAMETER = 1.6
 # Lengths below are in units of the dark-disc radius.
@@ -13,16 +13,20 @@ DEFAULT_GRAVITY = .32
 DEFAULT_CLEAR = .12  # slider value; shader uses its cube (.12**3 ~ .0017)
 DEFAULT_RING_ANGLE = 225.0  # picture-space angle (deg): 0 = top, clockwise
 DEFAULT_RING_THICKNESS = 1.0
+DEFAULT_ARC_GAP_LEN = 0.0  # deg (0-180, 0 = full ring)
+DEFAULT_ARC_GAP_POS = 45.0  # picture-space angle (deg): 0 = top, clockwise
+DEFAULT_ESCAPE_COUNT = 1.0  # multiplier for 逸散粒子 count (0.1..3.0)
+DEFAULT_PARTICLE_TIME = 24.0  # frozen particle moment (in timeline frame units)
 CONTACT_B = 1.13
 LAMP_B = 1.40
 IOR = 1.6
 BASE_WATTS = 320.0
 
 TAG = "black_hole_010"
-ROLE = "bh_role_070"
-VERSION_TAG = "bh_v070"
-MATERIAL_TAG = "black_hole_optics_070"
-MATERIAL_STYLE_TAG = "bh_style_070"
+ROLE = "bh_role_071"
+VERSION_TAG = "bh_v071"
+MATERIAL_TAG = "black_hole_optics_071"
+MATERIAL_STYLE_TAG = "bh_style_071"
 
 # Custom IDProperties (read by UI sliders and Cycles ShaderNodeAttribute)
 BRIGHT = "bh_brightness"
@@ -40,9 +44,27 @@ INNER_COL_ATTR = "bh_inner_col"
 DISTURB_ATTR = "bh_disturb_idx"
 CRYSTAL_ATTR = "bh_crystal_on"
 LIGHT_MULT_ATTR = "bh_light_mult"
+SPLIT_ARCS_ATTR = "bh_split_arcs_on"
+ARC_GAP_LEN_ATTR = "bh_arc_gap_len"
+ARC_GAP_POS_ATTR = "bh_arc_gap_pos"
+SURF_TYPE_ATTR = "bh_surf_type_idx"
+SURF_STRENGTH_ATTR = "bh_surf_strength"
+SURF_COLOR_ATTR = "bh_surf_col"
+SURF_WIDTH_ATTR = "bh_surf_width"
+SURF_SCALE_ATTR = "bh_surf_scale"
+SURF_BUMP_ATTR = "bh_surf_bump"
+SURF_INVERT_ATTR = "bh_surf_invert"
+
+SURFACE_TYPES = [
+    ("NONE", "无", "不启用表面效果"),
+    ("CONTOUR", "等高线", "内置程序化平滑有机等高线"),
+    ("TEXTURE", "贴图", "使用任意黑白或 Alpha 贴图作为表面图案"),
+    ("LASER", "镭射", "随视角变色的全息薄膜镭射，由等高线或所选贴图遮罩"),
+]
+SURFACE_TO_INDEX = {"NONE": 0.0, "CONTOUR": 1.0, "TEXTURE": 2.0, "LASER": 3.0}
 
 RING_STYLES = [
-    ("SPLIT", "分色光环", "单圆炽白主边与向外流动飘散的分色光丝"),
+    ("SPLIT", "分色光环", "单圆炽白流色主边，可叠加贴合圆周的分色细弧"),
     ("MULTI_RING", "多重细环", "3–4 道略微倾斜错开的发光细环"),
     ("ACCRETION", "吸积光带", "显著的缠绕环丝光带与清晰外边"),
     ("THIN_EDGE", "细边", "纯黑圆盘、内侧细环与一道纤细亮边"),
@@ -81,6 +103,7 @@ PRESET_DATA = {
         main_color=(1.0, 0.45, 0.80),
         glow_color=(1.0, 0.12, 0.56),
         inner_color=(0.48, 0.18, 0.34),
+        split_arcs=True,
         haze=False,
         sparkles=False,
         crystal=False,
@@ -93,10 +116,12 @@ PRESET_DATA = {
         main_color=(0.82, 0.72, 1.0),
         glow_color=(0.44, 0.10, 1.0),
         inner_color=(0.14, 0.04, 0.30),
+        split_arcs=False,
         haze=True,
         sparkles=True,
         crystal=False,
         debris=True,
+        escape=True,
         light_strength=2.6,
     ),
     "ACCRETION_BAND": dict(
@@ -105,6 +130,7 @@ PRESET_DATA = {
         main_color=(1.0, 0.72, 0.22),
         glow_color=(1.0, 0.30, 0.04),
         inner_color=(0.24, 0.08, 0.02),
+        split_arcs=False,
         haze=False,
         sparkles=False,
         crystal=False,
@@ -117,6 +143,7 @@ PRESET_DATA = {
         main_color=(0.84, 0.74, 1.0),
         glow_color=(0.48, 0.20, 1.0),
         inner_color=(0.04, 0.02, 0.10),
+        split_arcs=False,
         haze=False,
         sparkles=False,
         crystal=False,
@@ -129,6 +156,7 @@ PRESET_DATA = {
         main_color=(0.96, 0.92, 0.86),
         glow_color=(0.74, 0.80, 1.0),
         inner_color=(0.12, 0.12, 0.15),
+        split_arcs=False,
         haze=False,
         sparkles=False,
         crystal=False,
@@ -141,6 +169,7 @@ PRESET_DATA = {
         main_color=(1.0, 0.56, 0.62),
         glow_color=(0.92, 0.10, 0.14),
         inner_color=(0.12, 0.18, 0.34),
+        split_arcs=False,
         haze=False,
         sparkles=False,
         crystal=False,
