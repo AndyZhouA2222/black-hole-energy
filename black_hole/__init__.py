@@ -1,31 +1,31 @@
-"""Static accretion disk and single-entry Cycles deflection shell."""
+"""View-ray strand band and a background-only Cycles deflection shell."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 3, 0),
+    "version": (0, 4, 0),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
-    "description": "引力透镜、粉紫吸积盘和可切换照明",
+    "description": "粉紫环丝、背景引力偏折和可切换照明",
     "category": "Add Mesh",
 }
 
-import math
 import bmesh
 import bpy
 from bpy.props import FloatProperty
 
 DEFAULT_DIAMETER = 1.6
-CORE_SHELL = 1.105
-DISK_IN, DISK_FADE, DISK_OUT = 1.30, 10.0, 10.35
-LENS, K, TAPER_START = 10.6, 2.0, 7.1
-DEFAULT_GRAVITY = .60
+# b is ray distance in black-disc radii. The mesh ends at the widest glow.
+BAND_WIDTH, WIDTH_VARIATION = .355, .075
+VISIBLE = 1 + BAND_WIDTH  # Opposite angular widths sum to twice this radius.
+CORE_SHELL = VISIBLE + WIDTH_VARIATION
+LENS, K = 2.32, .26
+BEND_START, BEND_FULL, TAPER_START = 1.50, 1.80, 1.92
+DEFAULT_GRAVITY = .32
 IOR = 1.6
-# Root scale is the nominal visible radius. Mesh coordinates are in that space.
-VISIBLE = 8.05
 BASE_WATTS = 320.0
 TAG = "black_hole_010"
-ROLE = "bh_role_030"
-MATERIAL_TAG = "black_hole_optics_030"
+ROLE = "bh_role_040"
+MATERIAL_TAG = "black_hole_optics_040"
 BRIGHT, CLEAR, LIGHT, GRAVITY = "bh_brightness", "bh_transparency", "bh_illuminate", "bh_gravity"
 
 
@@ -88,79 +88,59 @@ class Graph:
         return self.node("ShaderNodeVectorTransform", src + " → " + dst, [(0,value)],
                          vector_type=mode, convert_from=src, convert_to=dst).outputs[0]
 
-    def impact(self, geo, radius):
-        m = self.scalar
-        cos = self.vector("DOT_PRODUCT", geo.outputs["Normal"], geo.outputs["Incoming"])
-        sin = m("SQRT", m("MAXIMUM", 0, m("SUBTRACT", 1, m("MULTIPLY", cos, cos))))
-        return m("MULTIPLY", sin, radius)
+    def ray_coordinates(self, geo):
+        """Closest point on the view ray to the origin, in local mesh units."""
+        v = self.vector
+        p = self.transform(geo.outputs["Position"], "WORLD", "OBJECT")
+        d = v("NORMALIZE", self.transform(geo.outputs["Incoming"], "WORLD", "OBJECT", "VECTOR"))
+        closest = v("SUBTRACT", p, v("SCALE", d, v("DOT_PRODUCT", p, d)))
+        return self.scalar("MULTIPLY", v("LENGTH", closest), VISIBLE), closest
 
 
 def core_shader(g):
-    m = g.scalar
-    geo = g.node("ShaderNodeNewGeometry", "核心交点")
-    b = g.impact(geo, CORE_SHELL)
-    u = m("MULTIPLY", m("SUBTRACT", b, .939), 7.2)
-    color = g.ramp(u, [(0,0),(.19,(0,.012,.023)),(.32,(.02,.32,.51)),
-                       (.41,(.80,.92,1)),(.46,(1,.92,.97)),(.55,(.90,.17,.40)),
-                       (.69,(.20,.016,.14)),(.85,(.024,.004,.036)),(1,0)], "青 · 白 · 粉 · 淡紫")
-    mask = g.ramp(u, [(0,1),(.41,1),(.49,0)], "核心轮廓")
-    opacity = m("MULTIPLY", mask, m("SUBTRACT", 1, g.attribute(CLEAR)))
-    trans = g.shader("BsdfTransparent", "透过")
-    tint = g.ramp(b, [(0,(.00042,.00016,.00056)),(.86,(.0006,.00022,.00085)),
-                      (1,(.0018,.0006,.0025))], "近黑紫")
-    body = g.shader("MixShader", "核心覆盖", opacity, trans, g.shader("Emission", "内核", tint, 1))
-    ring = g.shader("Emission", "细环", color, m("MULTIPLY", g.attribute(BRIGHT), 14))
-    return g.shader("MixShader", "只绘正面", geo.outputs["Backfacing"],
-                    g.shader("AddShader", "边光", body, ring), trans)
-
-
-def disk_shader(g):
     m, v = g.scalar, g.vector
-    geo = g.node("ShaderNodeNewGeometry", "真实盘面交点")
-    p = geo.outputs["Position"]
-    center = g.node("ShaderNodeObjectInfo", "盘心").outputs["Location"]
-    eye = g.transform((0,0,0), "CAMERA", "WORLD")
-    facing = v("DOT_PRODUCT", v("SUBTRACT", p, center), v("SUBTRACT", eye, center))
-    far = m("LESS_THAN", facing, 0)
-    local = g.transform(p, "WORLD", "OBJECT")
-    planar = v("MULTIPLY", local, (1,1,0))
-    r = m("MULTIPLY", v("LENGTH", planar), VISIBLE)
-    unit = v("NORMALIZE", planar)
-    orbit = v("SCALE", unit, 1.20)
-    xy = g.node("ShaderNodeSeparateXYZ", "盘面方位", [(0,unit)])
-    y = xy.outputs["Y"]
-    # A tapered inner emission edge opens a gap at the crown. The smaller
-    # bright radius at the ansae lets the streams turn close to the shadow.
-    inner = m("ADD", DISK_IN, m("MULTIPLY", 3.35, m("MULTIPLY",y,y)))
-    depth = v("DOT_PRODUCT", v("NORMALIZE",v("SUBTRACT",p,center)),
-                             v("NORMALIZE",v("SUBTRACT",center,eye)))
-    feather = g.ramp(depth, [(0,0),(.085,.14),(.30,1)], "后半盘边缘渐隐")
-    def noise(radial_frequency, label):
-        n = g.node("ShaderNodeTexNoise", label, [("Vector",orbit),
-                   ("W",m("MULTIPLY", r, radial_frequency)),("Scale",1),("Detail",.6)],
-                   noise_dimensions="4D")
-        return n.outputs["Fac"]
-    warp = m("MULTIPLY", noise(.85,"轨道缓变"), 2.8)
-    # Localised elliptical swirls on both shoulders transition back into
-    # circular orbits away from the turn. Coordinates close at the angle seam.
-    sx = m("MULTIPLY", r, m("ABSOLUTE",xy.outputs["X"]))
-    sy = m("MULTIPLY", r, y)
-    dx = m("SUBTRACT", sx, 2.85)
-    dy = m("MULTIPLY", m("SUBTRACT", sy, 1.15), .65)
-    rho = m("SQRT", m("ADD", m("MULTIPLY",dx,dx), m("MULTIPLY",dy,dy)))
-    swirl = g.ramp(m("DIVIDE", rho, 1.65), [(0,1),(.45,.80),(1,0)], "两侧回旋")
-    stream = m("ADD",r,m("MULTIPLY",swirl,m("SUBTRACT",m("ADD",2.85,rho),r)))
-    wave = m("SINE", m("ADD", m("MULTIPLY", stream, 13.8), warp))
-    strands = m("ADD", noise(2.1,"轨道长丝"), m("MULTIPLY", wave, .27))
-    filament = g.ramp(strands, [(.22,.002),(.44,.014),(.53,.07),(.62,.56),(.73,1)], "细丝与暗隙")
-    outer = m("ADD", 7.25, m("MULTIPLY", DISK_FADE-7.25, m("MULTIPLY",y,y)))
-    u = m("DIVIDE", m("SUBTRACT", r, inner), m("SUBTRACT", outer, inner))
-    envelope = g.ramp(u, [(0,0),(.042,.74),(.095,1),(.56,.85),(.86,.46),(1,0)], "内缘与外晕")
-    color = g.ramp(u, [(0,(1,.63,.78)),(.32,(1,.24,.57)),(.72,(.65,.21,.75)),
-                       (1,(.35,.22,.82))], "珠粉至淡紫")
-    power = m("MULTIPLY", m("MULTIPLY", envelope, filament), m("MULTIPLY", g.attribute(BRIGHT), 3.25))
-    em = g.shader("Emission", "双面盘丝", color, m("MULTIPLY", power, m("MULTIPLY", far, feather)))
-    return g.shader("AddShader", "透过与自发光", g.shader("BsdfTransparent","透过"), em)
+    geo = g.node("ShaderNodeNewGeometry", "正面交点")
+    b, closest = g.ray_coordinates(geo)
+    radial = v("NORMALIZE", closest)
+    side = v("DOT_PRODUCT", radial, (-.45, 0, .893))
+    width = m("ADD", BAND_WIDTH, m("MULTIPLY", WIDTH_VARIATION, side))
+    u = m("DIVIDE", m("SUBTRACT", b, 1), width)
+    orbit = v("SCALE", radial, 1.16)
+
+    def noise(w, label):
+        return g.node("ShaderNodeTexNoise", label, [("Vector", orbit), ("W", w),
+                      ("Scale", 1), ("Detail", .35)], noise_dimensions="4D").outputs["Fac"]
+
+    # Slow angular drift moves ridges together. Faster radial noise varies their
+    # spacing and interrupts individual ridges without opening an angular seam.
+    drift = noise(m("MULTIPLY", u, 3.8), "轨道缓变")
+    phase = m("ADD", m("MULTIPLY", u, 49), m("MULTIPLY", drift, 15))
+    fine = noise(m("MULTIPLY", u, 15.5), "长丝疏密")
+    signal = m("ADD", m("MULTIPLY", m("SINE", phase), .26), fine)
+    lines = g.ramp(signal, [(.15,0),(.42,.015),(.56,.18),(.70,.9),(.84,1)], "锐利亮丝与暗隙")
+    envelope = g.ramp(u, [(0,1),(.20,.92),(.55,.65),(.8,.34),(1,0)], "向外渐隐")
+    # Cover the background up to the black disc edge. The band adds only light.
+    mask = m("LESS_THAN", b, 1)
+    trans = g.shader("BsdfTransparent", "透过")
+    opacity = m("MULTIPLY", mask, m("SUBTRACT", 1, g.attribute(CLEAR)))
+    body = g.shader("MixShader", "黑色内核与环外暗隙", opacity, trans,
+                    g.shader("Emission", "内核", (.00042,.00016,.00056,1), 1))
+    distance = m("ABSOLUTE", m("SUBTRACT", b, .914))
+    ring = g.ramp(m("MULTIPLY", distance, 120), [(0,(.185,.153,.174)),
+                  (.40,(.17,.14,.16)),(.90,0)], "内侧细环")
+    color = g.ramp(u, [(0,(.74,.85,1)),(.075,(1,.80,.91)),(.34,(1,.37,.66)),
+                       (.74,(.82,.24,.76)),(1,(.48,.26,.84))], "冷白 · 粉 · 淡紫")
+    edge = g.ramp(u, [(0,1),(.025,.85),(.065,0)], "明亮内缘")
+    hot = g.ramp(noise(m("MULTIPLY", u, 7.2), "丝束明暗"),
+                 [(.26,.28),(.48,.68),(.65,1),(.85,1)], "局部渐弱")
+    strands = m("MULTIPLY", lines, m("MULTIPLY", hot, 5.4))
+    glow = m("ADD", .13, m("ADD", edge, strands))
+    gain = m("MULTIPLY", m("ADD", 1.02, m("MULTIPLY", .32, side)), envelope)
+    power = m("MULTIPLY", m("SUBTRACT", 1, mask), m("MULTIPLY", gain, glow))
+    combined = v("ADD", ring, v("SCALE", color, power))
+    light = g.shader("Emission", "环和丝带", combined, g.attribute(BRIGHT))
+    return g.shader("MixShader", "只绘正面", geo.outputs["Backfacing"],
+                    g.shader("AddShader", "核心与环带", body, light), trans)
 
 
 def lens_shader(g):
@@ -168,14 +148,13 @@ def lens_shader(g):
     geo = g.node("ShaderNodeNewGeometry", "壳面入射")
     normal, inc = geo.outputs["Normal"], geo.outputs["Incoming"]
     d = v("SCALE", inc, -1)
-    b = g.impact(geo, LENS)
+    b, _ = g.ray_coordinates(geo)
     edge = m("DIVIDE", m("SUBTRACT", b, TAPER_START), LENS-TAPER_START)
     taper = g.ramp(edge, [(0,1),(1,0)], "边缘平滑归零")
-    alpha = m("MULTIPLY", taper, m("DIVIDE", m("MULTIPLY", g.attribute(GRAVITY), K),
+    start = m("DIVIDE", m("SUBTRACT", b, BEND_START), BEND_FULL-BEND_START)
+    weight = m("MULTIPLY", taper, g.ramp(start, [(0,0),(1,1)], "环带外起弯"))
+    alpha = m("MULTIPLY", weight, m("DIVIDE", m("MULTIPLY", g.attribute(GRAVITY), K),
                                       m("MAXIMUM", b, 1)))
-    # Rays aimed inside the capture cone may approach the centre, never overshoot it.
-    alpha = m("MINIMUM", alpha, m("ARCSINE", m("DIVIDE", b, LENS)))
-    alpha = m("MINIMUM", alpha, .78)
     inward = v("SCALE", normal, -1)
     tangent = v("NORMALIZE", v("SUBTRACT", inward, v("SCALE", d, v("DOT_PRODUCT", inward, d))))
     bent = v("ADD", v("SCALE", d, m("COSINE",alpha)), v("SCALE", tangent, m("SINE",alpha)))
@@ -185,13 +164,13 @@ def lens_shader(g):
     eye = g.transform((0,0,0), "CAMERA", "OBJECT")
     inside = m("LESS_THAN", v("LENGTH", eye), LENS/VISIBLE)
     straight = m("MAXIMUM", geo.outputs["Backfacing"], inside)
-    straight = m("MAXIMUM", straight, m("LESS_THAN", taper, .00001))
+    straight = m("MAXIMUM", straight, m("LESS_THAN", weight, .00001))
     return g.shader("MixShader", "出壳与壳内相机直通", straight, refraction.outputs[0],
                     g.shader("BsdfTransparent","出射"))
 
 
 def shared_material(role, name, builder):
-    label = "黑洞 · " + name + " 0.3"
+    label = "黑洞 · " + name + " 0.4"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(MATERIAL_TAG) == role:
         return original
@@ -237,7 +216,7 @@ def set_diameter(obj, value):
 
 
 def sphere_for(obj):
-    if obj and (obj.get(ROLE) or (obj.type == "LIGHT" and obj.get(TAG))):
+    if obj and (obj.get(ROLE) or obj.get("bh_role_030") or (obj.type == "LIGHT" and obj.get(TAG))):
         obj = obj.parent
     return obj if obj and obj.type == "MESH" and obj.get(TAG) else None
 
@@ -252,26 +231,6 @@ def ball(name, radius):
     mesh = bpy.data.meshes.new(name)
     bm.to_mesh(mesh)
     bm.free()
-    return mesh
-
-
-def annulus():
-    # A thin, closed lenticular cross-section gives tangential rays a surface
-    # at either lip. Both faces carry half the optically thin disk emission.
-    n, rings = 256, 42
-    verts = []
-    for j in range(rings):
-        t = math.tau*j/rings
-        r = .5*(DISK_OUT+DISK_IN) + .5*(DISK_OUT-DISK_IN)*math.cos(t)
-        z = .16*math.sin(t)
-        for i in range(n):
-            a = math.tau*i/n
-            verts.append((r*math.cos(a)/VISIBLE, r*math.sin(a)/VISIBLE, z/VISIBLE))
-    faces = [(j*n+i, j*n+(i+1)%n, ((j+1)%rings)*n+(i+1)%n, ((j+1)%rings)*n+i)
-             for j in range(rings) for i in range(n)]
-    mesh = bpy.data.meshes.new("黑洞 · 薄盘")
-    mesh.from_pydata(verts, [], faces)
-    mesh.update()
     return mesh
 
 
@@ -304,16 +263,14 @@ class BLACKHOLE_OT_add(bpy.types.Operator):
         sphere[CLEAR] = 0.0
         sphere.id_properties_ui(CLEAR).update(min=0, max=1)
         sphere[GRAVITY] = DEFAULT_GRAVITY
-        sphere.id_properties_ui(GRAVITY).update(min=0, max=1, description="使后半盘的像拱起")
+        sphere.id_properties_ui(GRAVITY).update(min=0, max=1, description="使光环外的背景弯曲")
         sphere[LIGHT] = True
 
-        disk = mesh_object("吸积盘", annulus(), "disk", disk_shader, sphere)
         shell = mesh_object("引力壳", ball("黑洞 · 透镜", LENS), "lens", lens_shader, sphere)
         shell.display_type = "WIRE"
         shell.hide_select = True
-        for child,key in [(disk,BRIGHT),(shell,GRAVITY)]:
-            child[key] = sphere[key]
-            drive(child, f'["{key}"]', sphere, "value", value=f'["{key}"]')
+        shell[GRAVITY] = sphere[GRAVITY]
+        drive(shell, f'["{GRAVITY}"]', sphere, "value", value=f'["{GRAVITY}"]')
         for path in ("hide_render","hide_viewport"):
             drive(shell, path, sphere, "g <= 0", g=f'["{GRAVITY}"]')
 
@@ -352,7 +309,12 @@ class BLACKHOLE_PT_panel(bpy.types.Panel):
             if GRAVITY in obj:
                 layout.prop(obj, f'["{GRAVITY}"]', text="引力", slider=True)
             layout.prop(obj, f'["{LIGHT}"]', text="照亮周围")
-            layout.label(text="旋转物体可改变盘面角度" if GRAVITY in obj else "旋转物体可改变光环亮的一侧")
+            hint = "旋转物体可改变光环厚的一侧"
+            if GRAVITY not in obj:
+                hint = "旋转物体可改变光环亮的一侧"
+            elif any(c.get("bh_role_030") for c in obj.children):
+                hint = "旋转物体可改变盘面角度"
+            layout.label(text=hint)
 
 
 def register():
