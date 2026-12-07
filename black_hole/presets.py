@@ -1,4 +1,4 @@
-"""Constants, enums, and presets for 黑洞能源 0.7.1."""
+"""Constants, enums, and presets for 黑洞能源 0.7.2."""
 
 DEFAULT_DIAMETER = 1.6
 # Lengths below are in units of the dark-disc radius.
@@ -23,10 +23,10 @@ IOR = 1.6
 BASE_WATTS = 320.0
 
 TAG = "black_hole_010"
-ROLE = "bh_role_071"
-VERSION_TAG = "bh_v071"
-MATERIAL_TAG = "black_hole_optics_071"
-MATERIAL_STYLE_TAG = "bh_style_071"
+ROLE = "bh_role_072"
+VERSION_TAG = "bh_v072"
+MATERIAL_TAG = "black_hole_optics_072"
+MATERIAL_STYLE_TAG = "bh_style_072"
 
 # Custom IDProperties (read by UI sliders and Cycles ShaderNodeAttribute)
 BRIGHT = "bh_brightness"

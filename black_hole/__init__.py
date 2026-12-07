@@ -2,7 +2,7 @@
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 7, 1),
+    "version": (0, 7, 2),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
     "description": "多预设黑洞光环、分色细弧、表面效果、大块晶体面、引力扰动与透明反射交互",
@@ -49,19 +49,20 @@ def set_diameter(obj, value):
 
 
 def sphere_for(obj):
-    if obj and (obj.get(ROLE) or obj.get("bh_role_070") or obj.get("bh_role_060") or obj.get("bh_role_050")
+    if obj and (obj.get(ROLE) or obj.get("bh_role_071") or obj.get("bh_role_070") or obj.get("bh_role_060") or obj.get("bh_role_050")
                 or obj.get("bh_role_040") or obj.get("bh_role_030")
                 or (obj.type == "LIGHT" and obj.get(TAG))):
         obj = obj.parent
     return obj if obj and obj.type == "MESH" and obj.get(TAG) else None
 
 
-def is_v071(obj):
+def is_v072(obj):
     return bool(obj and obj.get(VERSION_TAG))
 
 
-# Keep alias for backwards compatibility in scripts
-is_v070 = is_v071
+# Keep aliases for backwards compatibility in scripts
+is_v071 = is_v072
+is_v070 = is_v072
 
 
 def sync_black_hole(obj):
@@ -171,7 +172,7 @@ class BLACKHOLE_OT_add(bpy.types.Operator):
 
     def execute(self, context):
         global _APPLYING_PRESET
-        core_mesh = ball("黑洞 · 核心", CONTACT_B, CORE_SHELL, CARRIER)
+        core_mesh = ball("黑洞 · 核心", CONTACT_B, CARRIER)
         sphere = bpy.data.objects.new("黑洞 · 能源", core_mesh)
         context.collection.objects.link(sphere)
         sphere.visible_diffuse = sphere.visible_shadow = sphere.visible_volume_scatter = False
@@ -208,8 +209,10 @@ class BLACKHOLE_OT_add(bpy.types.Operator):
         shell[GRAVITY] = sphere[GRAVITY]
         shell[P.DISTURB_ATTR] = 0.0
         S.drive(shell, f'["{GRAVITY}"]', sphere, "value", value=f'["{GRAVITY}"]')
-        for path in ("hide_render", "hide_viewport"):
-            S.drive(shell, path, sphere, "g <= 0", g=f'["{GRAVITY}"]')
+        # Viewport wireframe guide only: CARRIER (2.224) already covers the entire deflection domain
+        # [1.0, 2.08], so keeping the guide out of Cycles rays saves 2-4 transparent bounces per reflection.
+        shell.hide_render = True
+        S.drive(shell, "hide_viewport", sphere, "g <= 0", g=f'["{GRAVITY}"]')
 
         lamp = bpy.data.lights.new("黑洞 · 接触与环境光", "POINT")
         lamp.cycles.use_multiple_importance_sampling = True

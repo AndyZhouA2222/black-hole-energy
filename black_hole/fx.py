@@ -1,4 +1,4 @@
-"""Optional static FX child objects for 黑洞能源 0.7.1: 体积雾, 闪光微尘, 碎石."""
+"""Optional static FX child objects for 黑洞能源 0.7.2: 体积雾, 闪光微尘, 碎石."""
 import math
 import bmesh
 import bpy
@@ -43,7 +43,7 @@ def effective_main_color(sphere):
 # ---------------------------------------------------------------------------
 
 def shared_haze_material():
-    label = "黑洞 · 体积雾 0.7.1"
+    label = "黑洞 · 体积雾 0.7.2"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "haze":
         return original
@@ -186,10 +186,11 @@ def _gn_smoothstep01(tree, x):
 def _build_spiral_points(tree, count, angle_sock, r_min, r_max, power_r, swirl_turns,
                          y_spread, seed_base, size_min, size_max, elong_z,
                          arm_count=3, jit_inner=0.022, jit_outer=0.085, tidal_stretch=0.85,
-                         far_shrink=0.35, t_eff=None):
-    """Build spiral inflow points strictly organized into 2-3 clear spiral arms winding
-    into the black hole: denser & smaller toward the hole, sparser & tapering at far tips,
-    stretched along each piece's exact inward spiral flow tangent, with seamless inward cycling."""
+                         far_shrink=0.35, t_eff=None,
+                         aspect_x=0.55, aspect_y=0.44, size_pow=1.0,
+                         rand_tumble=False, life_in_span=0.12, y_bias=-0.14):
+    """Build spiral inflow points organized into 3 clear spiral arms winding into the black hole,
+    with optional chunky-rock triaxial proportions and power-law size variation."""
     line = tree.nodes.new("GeometryNodeMeshLine")
     line.count_mode = "TOTAL"
     line.mode = "OFFSET"
@@ -207,8 +208,8 @@ def _build_spiral_points(tree, count, angle_sock, r_min, r_max, power_r, swirl_t
         spd = _gn_rand(tree, 0.0055, 0.0115, seed_base + 11, idx)
         u_lin = _gn_math(tree, "FRACT", _gn_math(tree, "SUBTRACT", ph0, _gn_math(tree, "MULTIPLY", t_eff, spd)))
         # Smooth zero-pop lifecycle at both ends (u_lin=0 swallowed, u_lin=1 emerging at far tip)
-        life_in = _gn_smoothstep01(tree, _gn_math(tree, "DIVIDE", u_lin, 0.12))
-        life_out = _gn_smoothstep01(tree, _gn_math(tree, "DIVIDE", _gn_math(tree, "SUBTRACT", 1.0, u_lin), 0.18))
+        life_in = _gn_smoothstep01(tree, _gn_math(tree, "DIVIDE", u_lin, life_in_span))
+        life_out = _gn_smoothstep01(tree, _gn_math(tree, "DIVIDE", _gn_math(tree, "SUBTRACT", 1.0, u_lin), 0.16))
         life_env = _gn_math(tree, "MULTIPLY", life_in, life_out)
     else:
         u_lin = ph0
@@ -229,28 +230,27 @@ def _build_spiral_points(tree, count, angle_sock, r_min, r_max, power_r, swirl_t
                        _gn_math(tree, "MULTIPLY", is_a2, 4.10))
     base_ang = _gn_math(tree, "ADD", phi, arm_off)
 
-    # Very tight angular scatter around each spiral arm centerline (converging tightly near hole).
+    # Tight angular scatter around each spiral arm centerline (converging right onto the rim).
     jit_raw = _gn_math(tree, "SUBTRACT",
                        _gn_math(tree, "ADD", _gn_rand(tree, 0.0, 1.0, seed_base + 5, idx),
                                 _gn_rand(tree, 0.0, 1.0, seed_base + 15, idx)),
-                       1.0)  # triangular distribution peaking strongly on arm spine!
+                       1.0)
     jit = _gn_math(tree, "MULTIPLY", jit_raw,
                    _gn_math(tree, "ADD", jit_inner, _gn_math(tree, "MULTIPLY", u, jit_outer)))
 
-    # Smooth spiral winding: winds inward as u -> 0 so arms unmistakably curl into the hole!
+    # Smooth spiral winding: winds inward as u -> 0 so arms unmistakably curl into the rim!
     twist = _gn_math(tree, "MULTIPLY", swirl_turns, _gn_math(tree, "POWER", _gn_math(tree, "SUBTRACT", 1.0, u), 1.45))
     theta = _gn_math(tree, "ADD", _gn_math(tree, "ADD", base_ang, twist), jit)
 
-    # XZ coordinates (0 deg = +Z top, clockwise toward +X right) + gentle 3D funnel depth along Y
     sin_t = _gn_math(tree, "SINE", theta)
     cos_t = _gn_math(tree, "COSINE", theta)
     px = _gn_math(tree, "MULTIPLY", r, sin_t)
     pz = _gn_math(tree, "MULTIPLY", r, cos_t)
     y_raw = _gn_rand(tree, -1.0, 1.0, seed_base + 6, idx)
     py = _gn_math(tree, "DIVIDE",
-                  _gn_math(tree, "SUBTRACT",
+                  _gn_math(tree, "ADD",
                            _gn_math(tree, "MULTIPLY", y_raw, _gn_math(tree, "ADD", 0.08, _gn_math(tree, "MULTIPLY", u, y_spread))),
-                           0.14),
+                           y_bias),
                   P.VISIBLE)
 
     pos_comb = tree.nodes.new("ShaderNodeCombineXYZ")
@@ -262,8 +262,7 @@ def _build_spiral_points(tree, count, angle_sock, r_min, r_max, power_r, swirl_t
     tree.links.new(pts.outputs["Points"], set_pos.inputs["Geometry"])
     tree.links.new(pos_comb.outputs["Vector"], set_pos.inputs["Position"])
 
-    # Exact spiral inflow tangent vector (pointing inward along the spiral path):
-    # dr/du = (r_max - r_min), dtheta/du = -swirl_turns * 1.45 * (1 - u)^0.45
+    # Exact spiral inflow tangent vector (pointing inward along the spiral path)
     dr = float(r_max - r_min)
     rdt = _gn_math(tree, "MULTIPLY", r_b,
                    _gn_math(tree, "MULTIPLY", -swirl_turns * 1.45,
@@ -281,23 +280,49 @@ def _build_spiral_points(tree, count, angle_sock, r_min, r_max, power_r, swirl_t
     align_rot = tree.nodes.new("FunctionNodeAlignEulerToVector")
     align_rot.axis = "Z"
     tree.links.new(tan_comb.outputs["Vector"], align_rot.inputs["Vector"])
+    rot_out = align_rot.outputs["Rotation"]
 
-    # Size: smaller closer to the hole (u -> 0), peaks mid-arm, gently tapers at far tips so arms thin out.
-    s_rand = _gn_rand(tree, 0.58, 1.38, seed_base + 7, idx)
-    far_taper = _gn_math(tree, "SUBTRACT", 1.0, _gn_math(tree, "MULTIPLY", far_shrink, _gn_math(tree, "POWER", u, 2.2)))
-    s_base = _gn_math(tree, "MULTIPLY", _gn_math(tree, "MULTIPLY", s_rand, far_taper),
-                      _gn_math(tree, "ADD", size_min, _gn_math(tree, "MULTIPLY", size_max - size_min, _gn_math(tree, "POWER", u, 0.72))))
+    if rand_tumble:
+        # Irregular 3D rock tumble on top of the spiral flow alignment
+        rx = _gn_rand(tree, -0.55, 0.55, seed_base + 21, idx)
+        ry = _gn_rand(tree, -0.55, 0.55, seed_base + 22, idx)
+        rz = _gn_rand(tree, 0.0, 2.0 * math.pi, seed_base + 23, idx)
+        tumble_e = tree.nodes.new("ShaderNodeCombineXYZ")
+        tree.links.new(rx, tumble_e.inputs["X"])
+        tree.links.new(ry, tumble_e.inputs["Y"])
+        tree.links.new(rz, tumble_e.inputs["Z"])
+        rot_e = tree.nodes.new("FunctionNodeRotateEuler")
+        rot_e.type = "EULER"
+        rot_e.space = "LOCAL"
+        tree.links.new(rot_out, rot_e.inputs["Rotation"])
+        tree.links.new(tumble_e.outputs["Vector"], rot_e.inputs["Rotate By"])
+        rot_out = rot_e.outputs["Rotation"]
+
+    # Size distribution: when size_pow > 1.0, gives a few bold larger chunks + many smaller rocks!
+    far_taper = _gn_math(tree, "SUBTRACT", 1.0, _gn_math(tree, "MULTIPLY", far_shrink, _gn_math(tree, "POWER", u, 2.0)))
+    if size_pow > 1.01:
+        s_u = _gn_math(tree, "POWER", _gn_rand(tree, 0.0, 1.0, seed_base + 7, idx), size_pow)
+        s_raw = _gn_math(tree, "ADD", size_min, _gn_math(tree, "MULTIPLY", size_max - size_min, s_u))
+        # Keep big bold chunks slightly favoured in the inner-mid arm (1.1-1.6 R), tapering gently far out
+        s_base = _gn_math(tree, "MULTIPLY", s_raw, far_taper)
+    else:
+        s_rand = _gn_rand(tree, 0.58, 1.38, seed_base + 7, idx)
+        s_base = _gn_math(tree, "MULTIPLY", _gn_math(tree, "MULTIPLY", s_rand, far_taper),
+                          _gn_math(tree, "ADD", size_min, _gn_math(tree, "MULTIPLY", size_max - size_min, _gn_math(tree, "POWER", u, 0.72))))
     if life_env is not None:
         s_base = _gn_math(tree, "MULTIPLY", s_base, life_env)
     s_base = _gn_math(tree, "DIVIDE", s_base, P.VISIBLE)
-    # Visible stretching along the flow direction (stronger tidal stretching near the hole!)
+
     stretch = _gn_math(tree, "ADD", elong_z, _gn_math(tree, "MULTIPLY", tidal_stretch, _gn_math(tree, "SUBTRACT", 1.0, u)))
+    # Slight per-axis random variation for irregular chunky rocks (no identical cloned pebbles!)
+    ax_jit = _gn_rand(tree, 0.80, 1.22, seed_base + 24, idx) if rand_tumble else 1.0
+    ay_jit = _gn_rand(tree, 0.76, 1.18, seed_base + 25, idx) if rand_tumble else 1.0
     sc_comb = tree.nodes.new("ShaderNodeCombineXYZ")
-    tree.links.new(_gn_math(tree, "MULTIPLY", s_base, 0.55), sc_comb.inputs["X"])
-    tree.links.new(_gn_math(tree, "MULTIPLY", s_base, 0.44), sc_comb.inputs["Y"])
+    tree.links.new(_gn_math(tree, "MULTIPLY", _gn_math(tree, "MULTIPLY", s_base, aspect_x), ax_jit), sc_comb.inputs["X"])
+    tree.links.new(_gn_math(tree, "MULTIPLY", _gn_math(tree, "MULTIPLY", s_base, aspect_y), ay_jit), sc_comb.inputs["Y"])
     tree.links.new(_gn_math(tree, "MULTIPLY", s_base, stretch), sc_comb.inputs["Z"])
 
-    return set_pos.outputs["Geometry"], align_rot.outputs["Rotation"], sc_comb.outputs["Vector"]
+    return set_pos.outputs["Geometry"], rot_out, sc_comb.outputs["Vector"]
 
 
 # ---------------------------------------------------------------------------
@@ -305,7 +330,7 @@ def _build_spiral_points(tree, count, angle_sock, r_min, r_max, power_r, swirl_t
 # ---------------------------------------------------------------------------
 
 def shared_sparkles_material():
-    label = "黑洞 · 闪光微尘材质 0.7.1"
+    label = "黑洞 · 闪光微尘材质 0.7.2"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "sparkles":
         return original
@@ -337,7 +362,7 @@ def shared_sparkles_material():
 
 
 def shared_sparkles_gn():
-    label = "黑洞 · 闪光微尘 0.7.1"
+    label = "黑洞 · 闪光微尘 0.7.2"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -408,7 +433,7 @@ def create_sparkles(context, sphere):
 # ---------------------------------------------------------------------------
 
 def default_rock_material():
-    label = "黑洞 · 默认碎石 0.7.1"
+    label = "黑洞 · 默认碎石 0.7.2"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "default_rock":
         return original
@@ -438,7 +463,7 @@ def default_rock_material():
 
 
 def _rock_chunk_proto(tree):
-    """Build an irregular faceted rock chunk mesh inside Geometry Nodes."""
+    """Build a chunky, craggy, angular fractured rock mesh inside Geometry Nodes."""
     ico = tree.nodes.new("GeometryNodeMeshIcoSphere")
     ico.inputs["Radius"].default_value = 1.0
     ico.inputs["Subdivisions"].default_value = 2
@@ -447,15 +472,24 @@ def _rock_chunk_proto(tree):
     norm = tree.nodes.new("GeometryNodeInputNormal").outputs["Normal"]
     noise = tree.nodes.new("ShaderNodeTexNoise")
     noise.noise_dimensions = "3D"
-    noise.inputs["Scale"].default_value = 1.85
-    noise.inputs["Detail"].default_value = 2.0
+    noise.inputs["Scale"].default_value = 1.45
+    noise.inputs["Detail"].default_value = 2.5
     tree.links.new(pos, noise.inputs["Vector"])
 
-    disp_amt = _gn_math(tree, "MULTIPLY", _gn_math(tree, "SUBTRACT", noise.outputs["Fac"], 0.44), 0.92)
+    vor = tree.nodes.new("ShaderNodeTexVoronoi")
+    vor.voronoi_dimensions = "3D"
+    vor.feature = "F1"
+    vor.inputs["Scale"].default_value = 1.65
+    tree.links.new(pos, vor.inputs["Vector"])
+
+    # Mix coarse noise + angular Voronoi fracture planes for chunky faceted rock slabs
+    mix_d = _gn_math(tree, "ADD",
+                     _gn_math(tree, "MULTIPLY", _gn_math(tree, "SUBTRACT", noise.outputs["Fac"], 0.46), 0.72),
+                     _gn_math(tree, "MULTIPLY", _gn_math(tree, "SUBTRACT", vor.outputs["Distance"], 0.50), 0.55))
     vscale = tree.nodes.new("ShaderNodeVectorMath")
     vscale.operation = "SCALE"
     tree.links.new(norm, vscale.inputs[0])
-    tree.links.new(disp_amt, vscale.inputs[3])
+    tree.links.new(mix_d, vscale.inputs[3])
 
     set_p = tree.nodes.new("GeometryNodeSetPosition")
     tree.links.new(ico.outputs["Mesh"], set_p.inputs["Geometry"])
@@ -468,7 +502,7 @@ def _rock_chunk_proto(tree):
 
 
 def shared_debris_gn():
-    label = "黑洞 · 碎石 0.7.1"
+    label = "黑洞 · 碎石 0.7.2"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -490,14 +524,16 @@ def shared_debris_gn():
 
     rock_mesh = _rock_chunk_proto(tree)
 
-    # Branch A1: 36 well-placed angular rock chunks pulled in along 3 tight spiral arms,
-    # stretched along their flow tangent, denser & smaller toward the hole, sparser at far tips.
+    # Branch A1: 54 chunky irregular rock fragments pulled tightly in along 3 spiral arms
+    # (~1.08-1.80 R, arms visibly terminating at the rim, few large fractured slabs + many small rocks).
     pts_a, rot_a, sc_a = _build_spiral_points(
-        tree, count=36, angle_sock=gin.outputs["光环角度"],
-        r_min=1.06, r_max=2.22, power_r=2.20, swirl_turns=2.65,
-        y_spread=0.28, seed_base=810, size_min=0.022, size_max=0.074,
-        elong_z=2.05, arm_count=3, jit_inner=0.022, jit_outer=0.075, tidal_stretch=0.95,
-        far_shrink=0.38, t_eff=t_eff,
+        tree, count=54, angle_sock=gin.outputs["光环角度"],
+        r_min=1.14, r_max=1.96, power_r=1.55, swirl_turns=2.05,
+        y_spread=0.22, seed_base=810, size_min=0.022, size_max=0.138,
+        elong_z=1.22, arm_count=3, jit_inner=0.032, jit_outer=0.095, tidal_stretch=0.22,
+        far_shrink=0.35, t_eff=t_eff,
+        aspect_x=0.88, aspect_y=0.76, size_pow=2.35, rand_tumble=True,
+        life_in_span=0.06, y_bias=-0.16,
     )
     inst_a = tree.nodes.new("GeometryNodeInstanceOnPoints")
     tree.links.new(pts_a, inst_a.inputs["Points"])
@@ -505,11 +541,12 @@ def shared_debris_gn():
     tree.links.new(rot_a, inst_a.inputs["Rotation"])
     tree.links.new(sc_a, inst_a.inputs["Scale"])
 
-    # Branch A2: 6 partly-swallowed rock chunks right at the roots of the 3 spiral arms.
+    # Branch A2: 10 chunky fractured rock slabs breaking right off the rim at the 3 arm roots
+    # (ref_violet_holes_rock: solid irregular angular chunks hugging ~1.12-1.36 R).
     line_s = tree.nodes.new("GeometryNodeMeshLine")
     line_s.count_mode = "TOTAL"
     line_s.mode = "OFFSET"
-    line_s.inputs["Count"].default_value = 6
+    line_s.inputs["Count"].default_value = 10
     line_s.inputs["Offset"].default_value = (0.0, 0.0, 0.0)
     pts_s = tree.nodes.new("GeometryNodeMeshToPoints")
     tree.links.new(line_s.outputs["Mesh"], pts_s.inputs["Mesh"])
@@ -518,16 +555,15 @@ def shared_debris_gn():
     arm_s = _gn_math(tree, "MODULO", idx_s, 3.0)
     is_s1 = _gn_math(tree, "LESS_THAN", _gn_math(tree, "ABSOLUTE", _gn_math(tree, "SUBTRACT", arm_s, 1.0)), 0.25)
     is_s2 = _gn_math(tree, "GREATER_THAN", arm_s, 1.5)
-    # Roots sit at base_ang + swirl_turns (where u -> 0!)
-    root_off = _gn_math(tree, "ADD", 2.65,
+    root_off = _gn_math(tree, "ADD", 2.05,
                         _gn_math(tree, "ADD", _gn_math(tree, "MULTIPLY", is_s1, 1.95),
                                  _gn_math(tree, "MULTIPLY", is_s2, 4.10)))
-    ang_s = _gn_math(tree, "ADD", _gn_math(tree, "ADD", phi_s, root_off), _gn_rand(tree, -0.14, 0.14, 860, idx_s))
-    rad_s = _gn_math(tree, "DIVIDE", _gn_rand(tree, 1.02, 1.09, 861, idx_s), P.VISIBLE)
+    ang_s = _gn_math(tree, "ADD", _gn_math(tree, "ADD", phi_s, root_off), _gn_rand(tree, -0.22, 0.22, 860, idx_s))
+    rad_s = _gn_math(tree, "DIVIDE", _gn_rand(tree, 1.16, 1.40, 861, idx_s), P.VISIBLE)
     sin_s, cos_s = _gn_math(tree, "SINE", ang_s), _gn_math(tree, "COSINE", ang_s)
     sx = _gn_math(tree, "MULTIPLY", rad_s, sin_s)
     sz = _gn_math(tree, "MULTIPLY", rad_s, cos_s)
-    sy = _gn_math(tree, "DIVIDE", _gn_rand(tree, -0.06, 0.04, 862, idx_s), P.VISIBLE)
+    sy = _gn_math(tree, "DIVIDE", _gn_rand(tree, -0.26, 0.04, 862, idx_s), P.VISIBLE)
     p_s = tree.nodes.new("ShaderNodeCombineXYZ")
     tree.links.new(sx, p_s.inputs["X"])
     tree.links.new(sy, p_s.inputs["Y"])
@@ -536,34 +572,35 @@ def shared_debris_gn():
     tree.links.new(pts_s.outputs["Points"], set_s.inputs["Geometry"])
     tree.links.new(p_s.outputs["Vector"], set_s.inputs["Position"])
 
-    # Orient swallowed chunks along the spiral inflow tangent at the rim
-    tan_s = tree.nodes.new("ShaderNodeCombineXYZ")
-    tree.links.new(_gn_math(tree, "SUBTRACT", _gn_math(tree, "MULTIPLY", cos_s, 0.88), _gn_math(tree, "MULTIPLY", sin_s, 0.48)), tan_s.inputs["X"])
-    tree.links.new(_gn_math(tree, "MULTIPLY", sy, -0.35), tan_s.inputs["Y"])
-    tree.links.new(_gn_math(tree, "MULTIPLY", -1.0, _gn_math(tree, "ADD", _gn_math(tree, "MULTIPLY", sin_s, 0.88), _gn_math(tree, "MULTIPLY", cos_s, 0.48))), tan_s.inputs["Z"])
-    rot_s = tree.nodes.new("FunctionNodeAlignEulerToVector")
-    rot_s.axis = "Z"
-    tree.links.new(tan_s.outputs["Vector"], rot_s.inputs["Vector"])
+    # Chunky varied 3D rock orientation right at the rim
+    rot_s_e = tree.nodes.new("ShaderNodeCombineXYZ")
+    tree.links.new(_gn_rand(tree, 0.0, 2.0 * math.pi, 864, idx_s), rot_s_e.inputs["X"])
+    tree.links.new(_gn_rand(tree, 0.0, 2.0 * math.pi, 865, idx_s), rot_s_e.inputs["Y"])
+    tree.links.new(_gn_rand(tree, 0.0, 2.0 * math.pi, 866, idx_s), rot_s_e.inputs["Z"])
 
-    sz_s = _gn_math(tree, "DIVIDE", _gn_rand(tree, 0.052, 0.088, 863, idx_s), P.VISIBLE)
+    # Skewed mix of 3-4 larger fractured rock chunks + smaller chunks hugging the rim
+    su_s = _gn_math(tree, "POWER", _gn_rand(tree, 0.0, 1.0, 863, idx_s), 1.8)
+    sz_s = _gn_math(tree, "DIVIDE", _gn_math(tree, "ADD", 0.046, _gn_math(tree, "MULTIPLY", 0.098, su_s)), P.VISIBLE)
     sc_s = tree.nodes.new("ShaderNodeCombineXYZ")
-    tree.links.new(_gn_math(tree, "MULTIPLY", sz_s, 0.56), sc_s.inputs["X"])
-    tree.links.new(_gn_math(tree, "MULTIPLY", sz_s, 0.45), sc_s.inputs["Y"])
-    tree.links.new(_gn_math(tree, "MULTIPLY", sz_s, 2.25), sc_s.inputs["Z"])
+    tree.links.new(_gn_math(tree, "MULTIPLY", sz_s, _gn_rand(tree, 0.72, 1.15, 867, idx_s)), sc_s.inputs["X"])
+    tree.links.new(_gn_math(tree, "MULTIPLY", sz_s, _gn_rand(tree, 0.68, 1.05, 868, idx_s)), sc_s.inputs["Y"])
+    tree.links.new(_gn_math(tree, "MULTIPLY", sz_s, _gn_rand(tree, 0.92, 1.48, 869, idx_s)), sc_s.inputs["Z"])
 
     inst_s = tree.nodes.new("GeometryNodeInstanceOnPoints")
     tree.links.new(set_s.outputs["Geometry"], inst_s.inputs["Points"])
     tree.links.new(rock_mesh, inst_s.inputs["Instance"])
-    tree.links.new(rot_s.outputs["Rotation"], inst_s.inputs["Rotation"])
+    tree.links.new(rot_s_e.outputs["Vector"], inst_s.inputs["Rotation"])
     tree.links.new(sc_s.outputs["Vector"], inst_s.inputs["Scale"])
 
-    # Branch B: 150 fine non-glowing dust streaks tightly tracing the same 3 spiral arms.
+    # Branch B: 130 small chunky rock grit/crumbs tightly tracing the same 3 arms (1.10-1.94)
     pts_d, rot_d, sc_d = _build_spiral_points(
-        tree, count=150, angle_sock=gin.outputs["光环角度"],
-        r_min=1.03, r_max=2.28, power_r=2.25, swirl_turns=2.65,
-        y_spread=0.30, seed_base=910, size_min=0.0042, size_max=0.0115,
-        elong_z=3.4, arm_count=3, jit_inner=0.025, jit_outer=0.090, tidal_stretch=1.1,
-        far_shrink=0.45, t_eff=t_eff,
+        tree, count=130, angle_sock=gin.outputs["光环角度"],
+        r_min=1.10, r_max=1.94, power_r=1.60, swirl_turns=2.05,
+        y_spread=0.22, seed_base=910, size_min=0.008, size_max=0.022,
+        elong_z=1.35, arm_count=3, jit_inner=0.036, jit_outer=0.105, tidal_stretch=0.25,
+        far_shrink=0.40, t_eff=t_eff,
+        aspect_x=0.85, aspect_y=0.75, size_pow=1.6, rand_tumble=True,
+        life_in_span=0.06, y_bias=-0.16,
     )
     dust_ico = tree.nodes.new("GeometryNodeMeshIcoSphere")
     dust_ico.inputs["Radius"].default_value = 1.0
@@ -702,7 +739,7 @@ def sync_fx_children(sphere):
 def shared_escape_hole_material():
     """Cheap per-instance miniature black hole material: pitch-dark core + crisp thin
     glowing silhouette rim (pink-white with hint of cyan in 叠色; follows active 配色)."""
-    label = "黑洞 · 逸散黑洞粒子材质 0.7.1"
+    label = "黑洞 · 逸散黑洞粒子材质 0.7.2"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "escape_hole":
         return original
@@ -783,7 +820,7 @@ def shared_escape_hole_material():
 
 def shared_escape_dot_material():
     """Soft round glowing escape orbs in vivid pink, white, blue and violet (pure additive glow)."""
-    label = "黑洞 · 逸散发光粒子材质 0.7.1"
+    label = "黑洞 · 逸散发光粒子材质 0.7.2"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "escape_dot":
         return original
@@ -810,25 +847,26 @@ def shared_escape_dot_material():
 
     ndotv = m("ABSOLUTE", v("DOT_PRODUCT", v("NORMALIZE", geo.outputs["Normal"]),
                             v("NORMALIZE", geo.outputs["Incoming"])))
-    # Soft glowing round orb: tight bright centre + wide saturated coloured additive halo!
-    core_w = g.ramp(ndotv, [(0.0, 0.0), (0.64, 0.0), (0.82, 0.65), (0.95, 1.0), (1.0, 1.0)], "光点亮芯")
-    halo_w = g.ramp(ndotv, [(0.0, 0.0), (0.20, 0.16), (0.50, 0.62), (0.82, 1.0), (1.0, 1.0)], "光点彩晕")
+    # Dreamy Gaussian-like soft glowing orb: smoothly reaches 0 well before the sphere silhouette
+    # edge (ndotv^4.2 halo + ndotv^11.0 hot core -> zero hard ball edges even on large 3x orbs!).
+    core_w = m("POWER", ndotv, 11.0)
+    halo_w = m("POWER", ndotv, 4.2)
 
     spec_col = g.ramp(rand, [
-        (0.00, (1.00, 0.06, 0.58)),  # hot pink
-        (0.24, (1.00, 0.86, 0.96)),  # luminous white-pink
-        (0.46, (0.04, 0.52, 1.00)),  # electric sky blue
-        (0.72, (0.40, 0.12, 1.00)),  # rich violet
-        (1.00, (0.94, 0.16, 0.92)),  # vivid magenta
+        (0.00, (1.00, 0.02, 0.52)),  # vivid hot pink
+        (0.28, (1.00, 0.14, 0.78)),  # saturated rose-magenta
+        (0.52, (0.02, 0.44, 1.00)),  # electric sky blue
+        (0.76, (0.36, 0.04, 1.00)),  # deep vivid violet
+        (1.00, (0.96, 0.08, 0.88)),  # neon magenta
     ], "光点叠色")
-    cust_hot = S.hot_core_color(g, main_col, 0.45)
+    cust_hot = S.hot_core_color(g, main_col, 0.35)
     cust_col = g.mix_vec(g.ramp(rand, [(0.0, 0.0), (0.5, 0.45), (1.0, 1.0)], "光点自选"), cust_hot, glow_col)
     base_col = g.mix_vec(scheme, spec_col, cust_col)
-    core_col = g.mix_vec(0.24, base_col, (1.0, 0.98, 1.0))
+    core_col = g.mix_vec(0.24, base_col, (1.0, 0.96, 1.0))
 
     em_vec = v("SCALE",
-               v("ADD", v("SCALE", core_col, m("MULTIPLY", core_w, 3.2)),
-                        v("SCALE", base_col, m("MULTIPLY", halo_w, 2.25))),
+               v("ADD", v("SCALE", core_col, m("MULTIPLY", core_w, 2.4)),
+                        v("SCALE", base_col, m("MULTIPLY", halo_w, 2.1))),
                m("MULTIPLY", bright, fade))
     em = g.shader("Emission", "光点发光", em_vec, 1.0)
     trans = g.shader("BsdfTransparent", "光点透明")
@@ -904,7 +942,7 @@ def _build_escape_cloud(tree, count_sock, r_min, r_max, power_r, seed_base,
 
 
 def shared_escape_gn():
-    label = "黑洞 · 逸散粒子 0.7.1"
+    label = "黑洞 · 逸散粒子 0.7.2"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -959,15 +997,15 @@ def shared_escape_gn():
     tree.links.new(store_h.outputs["Geometry"], store_hf.inputs["Geometry"])
     tree.links.new(fade_h, store_hf.inputs["Value"])
 
-    # Branch 2: Small round glowing dots (pinpoint up to luminous soft-halo orbs in pink/white/blue/violet)
-    c_dots = _gn_math(tree, "MAXIMUM", _gn_math(tree, "ROUND", _gn_math(tree, "MULTIPLY", amt, 56.0)), 1.0)
+    # Branch 2: Small round glowing dots (pinpoint up to medium soft-halo orbs in pink/blue/violet)
+    c_dots = _gn_math(tree, "MAXIMUM", _gn_math(tree, "ROUND", _gn_math(tree, "MULTIPLY", amt, 50.0)), 1.0)
     pts_d, sc_d, fade_d = _build_escape_cloud(
         tree, c_dots, r_min=1.13, r_max=2.24, power_r=1.55, seed_base=990,
         size_near=0.084, size_far=0.015, t_eff=t_eff, y_depth=0.68,
     )
     dot_ico = tree.nodes.new("GeometryNodeMeshIcoSphere")
     dot_ico.inputs["Radius"].default_value = 1.0
-    dot_ico.inputs["Subdivisions"].default_value = 2
+    dot_ico.inputs["Subdivisions"].default_value = 3
     dot_sm = tree.nodes.new("GeometryNodeSetShadeSmooth")
     dot_sm.inputs["Shade Smooth"].default_value = True
     tree.links.new(dot_ico.outputs["Mesh"], dot_sm.inputs["Geometry"])
@@ -995,9 +1033,37 @@ def shared_escape_gn():
     tree.links.new(store_d.outputs["Geometry"], store_df.inputs["Geometry"])
     tree.links.new(fade_d, store_df.inputs["Value"])
 
+    # Branch 3: A few larger, dreamy soft glowing orbs (up to ~3x the small/medium largest dot,
+    # in vivid pink, sky blue, and violet, matching ref_escape_particles_1/2!)
+    c_big = _gn_math(tree, "MAXIMUM", _gn_math(tree, "ROUND", _gn_math(tree, "MULTIPLY", amt, 9.0)), 1.0)
+    pts_b, sc_b, fade_b = _build_escape_cloud(
+        tree, c_big, r_min=1.18, r_max=2.12, power_r=1.35, seed_base=1040,
+        size_near=0.255, size_far=0.115, t_eff=t_eff, y_depth=0.58,
+    )
+    inst_b = tree.nodes.new("GeometryNodeInstanceOnPoints")
+    tree.links.new(pts_b, inst_b.inputs["Points"])
+    tree.links.new(dot_mat.outputs["Geometry"], inst_b.inputs["Instance"])
+    tree.links.new(sc_b, inst_b.inputs["Scale"])
+
+    idx_b = tree.nodes.new("GeometryNodeInputIndex").outputs["Index"]
+    store_b = tree.nodes.new("GeometryNodeStoreNamedAttribute")
+    store_b.domain = "INSTANCE"
+    store_b.data_type = "FLOAT"
+    store_b.inputs["Name"].default_value = "bh_inst_rand"
+    tree.links.new(inst_b.outputs["Instances"], store_b.inputs["Geometry"])
+    tree.links.new(_gn_rand(tree, 0.0, 1.0, 1055, idx_b), store_b.inputs["Value"])
+
+    store_bf = tree.nodes.new("GeometryNodeStoreNamedAttribute")
+    store_bf.domain = "INSTANCE"
+    store_bf.data_type = "FLOAT"
+    store_bf.inputs["Name"].default_value = "bh_inst_fade"
+    tree.links.new(store_b.outputs["Geometry"], store_bf.inputs["Geometry"])
+    tree.links.new(fade_b, store_bf.inputs["Value"])
+
     join = tree.nodes.new("GeometryNodeJoinGeometry")
     tree.links.new(store_hf.outputs["Geometry"], join.inputs["Geometry"])
     tree.links.new(store_df.outputs["Geometry"], join.inputs["Geometry"])
+    tree.links.new(store_bf.outputs["Geometry"], join.inputs["Geometry"])
     tree.links.new(join.outputs["Geometry"], gout.inputs["Geometry"])
     return tree
 
