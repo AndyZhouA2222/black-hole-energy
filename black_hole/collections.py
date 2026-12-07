@@ -1,4 +1,4 @@
-"""Collection organization for 黑洞能源 0.7.6 (Addition F).
+"""Collection organization for 黑洞能源 0.7.7 (Addition F).
 - Top collection: '黑洞' under scene.collection (created on demand, deleted when empty).
 - Each spherical black hole gets its own child collection (e.g. '黑洞 · 01') holding
   the sphere + all helper children (lens, light, haze, sparkles, debris, escape).
@@ -102,7 +102,7 @@ def cleanup_empty_collections(scene):
 
 
 def reconcile_collections(scene, rebuild_helpers_fn=None):
-    """Handle renaming and Shift+D duplication of 0.7.6 black holes & outline objects.
+    """Handle renaming and Shift+D duplication of 0.7.7 black holes & outline objects.
     - Renaming a black hole or outline object renames its child collection to match.
     - Duplicating (Shift+D) a black hole creates a brand-new child collection for the
       duplicate, moves its children (or rebuilds missing helpers if only sphere was duplicated),
@@ -113,7 +113,7 @@ def reconcile_collections(scene, rebuild_helpers_fn=None):
         return
     root = find_root_collection(scene)
 
-    # Collect all 0.7.6 spherical holes and outline objects in the scene
+    # Collect all 0.7.7 spherical holes and outline objects in the scene
     holes = [o for o in scene.objects if o.get(P.VERSION_TAG) and not o.get(P.OUTLINE_TAG)]
     outlines = [o for o in scene.objects if o.get(P.OUTLINE_TAG)]
 
@@ -149,7 +149,7 @@ def reconcile_collections(scene, rebuild_helpers_fn=None):
                     for ch in dup.children:
                         link_exclusively(ch, new_col)
 
-    # Sync renames & ensure every 0.7.6 hole + its children stay strictly in its own collection
+    # Sync renames & ensure every 0.7.7 hole + its children stay strictly in its own collection
     root = find_root_collection(scene)
     for h in holes:
         col = get_owned_collection(scene, h)
@@ -178,7 +178,7 @@ def reconcile_collections(scene, rebuild_helpers_fn=None):
         if len(group) > 1:
             orig = group[0]
             for dup in group[1:]:
-                helpers = [c for c in dup.children if c.get(P.ROLE) == "outline_light"]
+                helpers = [c for c in dup.children if c.get(P.ROLE)]
                 if helpers:
                     new_col = create_child_collection(scene, dup.name, dup.name)
                     dup[P.COLLECTION_NAME_TAG] = new_col.name
@@ -187,7 +187,7 @@ def reconcile_collections(scene, rebuild_helpers_fn=None):
                 else:
                     dup[P.COLLECTION_NAME_TAG] = ""
     for o in outlines:
-        helpers = [c for c in o.children if c.get(P.ROLE) == "outline_light"]
+        helpers = [c for c in o.children if c.get(P.ROLE)]
         if not helpers:
             continue
         col = get_owned_collection(scene, o)

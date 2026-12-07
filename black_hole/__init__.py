@@ -1,12 +1,12 @@
 """Camera-ray emission, single-pass Cycles deflection, per-hole deterministic variation (变化 / 换一个),
-camera-aware disc clearance for particles/debris, arbitrary-mesh outline mode, and collection management for 黑洞能源 0.7.6."""
+camera-aware disc clearance, full shape-driven outline halo shells & FX, and collection management for 黑洞能源 0.7.7."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 7, 6),
+    "version": (0, 7, 7),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
-    "description": "高性能多预设黑洞、每洞独立变化与一键换一个、视口预览、相机避盘随机粒子碎石、任意物体轮廓黑洞与集合管理",
+    "description": "高性能多预设黑洞、任意物体完整形状光环壳与全套粒子/体积雾特效、每洞独立变化与集合管理",
     "category": "Add Mesh",
 }
 
@@ -65,7 +65,7 @@ def _set_gravity_ui(obj, value):
     prev = float(obj.get(GRAVITY, DEFAULT_GRAVITY))
     val = max(0.0, min(1.0, float(value)))
     obj[GRAVITY] = val
-    if (prev <= 1e-6) != (val <= 1e-6) and is_v073(obj):
+    if (prev <= 1e-6) != (val <= 1e-6) and (is_v077(obj) or is_outline_v077(obj)):
         sync_black_hole(obj)
     else:
         obj.update_tag()
@@ -90,35 +90,38 @@ def _set_light_ui(obj, value):
         obj.update_tag()
 
 
-def is_outline_v076(obj):
+def is_outline_v077(obj):
     return bool(obj and obj.get(P.OUTLINE_TAG))
 
 
-def is_v076(obj):
+def is_v077(obj):
     return bool(obj and obj.get(VERSION_TAG) and not obj.get(P.OUTLINE_TAG))
 
 
 def sphere_for(obj):
-    if obj and (obj.get(ROLE) or obj.get("bh_role_075") or obj.get("bh_role_074") or obj.get("bh_role_073")
-                or obj.get("bh_role_072") or obj.get("bh_role_071") or obj.get("bh_role_070")
-                or obj.get("bh_role_060") or obj.get("bh_role_050") or obj.get("bh_role_040")
-                or obj.get("bh_role_030") or (obj.type == "LIGHT" and obj.get(TAG))):
+    if obj and (obj.get(ROLE) or obj.get("bh_role_076") or obj.get("bh_role_075") or obj.get("bh_role_074")
+                or obj.get("bh_role_073") or obj.get("bh_role_072") or obj.get("bh_role_071")
+                or obj.get("bh_role_070") or obj.get("bh_role_060") or obj.get("bh_role_050")
+                or obj.get("bh_role_040") or obj.get("bh_role_030")
+                or (obj.type == "LIGHT" and obj.get(TAG))):
         obj = obj.parent
-    if obj and is_outline_v076(obj):
+    if obj and is_outline_v077(obj):
         return obj
     return obj if obj and obj.type == "MESH" and obj.get(TAG) else None
 
 
 # Aliases for script compatibility
-is_outline_v075 = is_outline_v076
-is_outline_v074 = is_outline_v076
-is_outline_v073 = is_outline_v076
-is_v075 = is_v076
-is_v074 = is_v076
-is_v073 = is_v076
-is_v072 = is_v076
-is_v071 = is_v076
-is_v070 = is_v076
+is_outline_v076 = is_outline_v077
+is_outline_v075 = is_outline_v077
+is_outline_v074 = is_outline_v077
+is_outline_v073 = is_outline_v077
+is_v076 = is_v077
+is_v075 = is_v077
+is_v074 = is_v077
+is_v073 = is_v077
+is_v072 = is_v077
+is_v071 = is_v077
+is_v070 = is_v077
 
 
 def _pick_fresh_variation(scene=None, exclude=None):
@@ -147,7 +150,7 @@ def _sync_variation_attrs(obj, allow_auto_angle=True):
     dirty |= _set_attr_if_changed(obj, P.VAR_D_ATTR, vp["var_d"])
     dirty |= _set_attr_if_changed(obj, P.VAR_E_ATTR, vp["var_e"])
     # Update 光环位置 ONLY if the user has NOT manually moved it away from the last auto value!
-    if allow_auto_angle and is_v075(obj) and (RING_ANGLE in obj):
+    if allow_auto_angle and (is_v077(obj) or is_outline_v077(obj)) and (RING_ANGLE in obj):
         last_auto = obj.get(P.ANGLE_AUTO_VAL_TAG)
         if last_auto is not None and abs(float(obj[RING_ANGLE]) - float(last_auto)) < 1e-2:
             new_ang = float(vp["auto_angle"])
@@ -195,20 +198,24 @@ def _sync_common_shader_attrs(obj):
 
 
 def sync_outline_object(obj, force_full=False):
-    """Push RNA properties into an outline-mode arbitrary mesh/text object & its helper light."""
-    if not is_outline_v074(obj):
+    """Push RNA properties into an outline-mode arbitrary mesh/text object, its outer halo shell & all FX."""
+    if not is_outline_v077(obj):
         return
     dirty = _sync_common_shader_attrs(obj)
+    dirty |= _set_attr_if_changed(obj, P.ARC_GAP_LEN_ATTR, float(obj.bh_arc_gap_len))
+    dirty |= _set_attr_if_changed(obj, P.ARC_GAP_POS_ATTR, float(obj.bh_arc_gap_pos))
 
     surf_img = getattr(obj, "bh_surface_image", None)
     if surf_img is not None and surf_img.name not in bpy.data.images:
         surf_img = None
     active_img = surf_img if obj.bh_surface_type in ("TEXTURE", "LASER") else None
 
+    # Core object surface keeps dark core, crisp edge, surface effects & crystal
+    # (outer arcs/halo now live on the shape-driven outer halo shell when style != THIN_EDGE!)
     mat = S.shared_outline_material(
         style_id=obj.bh_ring_style,
         scheme_mode=obj.bh_color_scheme,
-        split_arcs=bool(obj.bh_split_arcs),
+        split_arcs=(bool(obj.bh_split_arcs) and obj.bh_ring_style == "THIN_EDGE"),
         crystal=bool(obj.bh_crystal),
         surf_type=obj.bh_surface_type,
         surface_image=active_img,
@@ -228,6 +235,10 @@ def sync_outline_object(obj, force_full=False):
         dirty = True
 
     S.sync_light_colors(obj)
+    # Gravity refraction is intentionally disabled on outline objects (single-layer low-poly shell
+    # produces visible outer seams & concave discontinuities on Torus/Cube/Text).
+    FX.sync_outline_halo(obj, gravity_on=False)
+    FX.sync_fx_children(obj, force_full=force_full)
     if dirty:
         obj.update_tag()
 
@@ -295,8 +306,8 @@ def _on_preset_update(obj, context):
     global _APPLYING_PRESET
     if _APPLYING_PRESET:
         return
-    is_sphere = is_v074(obj)
-    is_outline = is_outline_v074(obj)
+    is_sphere = is_v077(obj)
+    is_outline = is_outline_v077(obj)
     if not (is_sphere or is_outline):
         return
     data = P.PRESET_DATA.get(obj.bh_preset)
@@ -311,17 +322,15 @@ def _on_preset_update(obj, context):
         obj.bh_inner_color = data["inner_color"]
         obj.bh_split_arcs = data.get("split_arcs", False)
         obj.bh_crystal = data["crystal"]
+        obj.bh_haze = data["haze"]
+        obj.bh_sparkles = data["sparkles"]
+        obj.bh_debris = data["debris"]
+        obj.bh_escape_particles = data.get("escape", False)
         obj[P.LIGHT_MULT_ATTR] = float(data["light_strength"])
         if is_outline:
-            # Apply preset brightness, thickness, and surface type cleanly; skip sphere-only FX
             obj[BRIGHT] = float(data.get("brightness", 1.0))
             obj[RING_THICKNESS] = float(data.get("thickness", 1.0))
             obj.bh_surface_type = data.get("surface_type", "NONE")
-        else:
-            obj.bh_haze = data["haze"]
-            obj.bh_sparkles = data["sparkles"]
-            obj.bh_debris = data["debris"]
-            obj.bh_escape_particles = data.get("escape", False)
     finally:
         _APPLYING_PRESET = False
     if is_outline:
@@ -334,12 +343,13 @@ def _on_variation_update(obj, context):
     """Fast attribute-only update when 变化 seed changes (ZERO shader node-tree rebuild!)."""
     if _APPLYING_PRESET:
         return
-    if not (is_v075(obj) or is_outline_v075(obj)):
+    if not (is_v077(obj) or is_outline_v077(obj)):
         return
     _sync_variation_attrs(obj, allow_auto_angle=True)
     S.sync_light_colors(obj)
-    if is_v075(obj):
-        FX.sync_fx_children(obj, force_full=False)
+    if is_outline_v077(obj):
+        FX.sync_outline_halo(obj, gravity_on=False)
+    FX.sync_fx_children(obj, force_full=False)
     obj.update_tag()
 
 
@@ -432,15 +442,16 @@ def _attach_sphere_helpers(scene, sphere, child_col):
 
 
 def _compute_outline_bounds(obj):
-    """Return (char_radius_local, bbox_center_local) from obj.bound_box."""
+    """Return (char_radius_local, bbox_center_local, fx_radius_local) from obj.bound_box."""
     bb = obj.bound_box
     xs = [p[0] for p in bb]
     ys = [p[1] for p in bb]
     zs = [p[2] for p in bb]
     dims = sorted([max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs)])
     char_r = max(0.5 * dims[1], 0.14 * dims[2], 0.05)
+    fx_r = max(char_r, 0.42 * dims[2], 0.08)
     ctr = ((min(xs) + max(xs)) * 0.5, (min(ys) + max(ys)) * 0.5, (min(zs) + max(zs)) * 0.5)
-    return char_r, ctr
+    return char_r, ctr, fx_r
 
 
 def _attach_outline_light(scene, obj, helper_col, char_r, ctr):
@@ -614,7 +625,10 @@ class BLACKHOLE_OT_apply_outline(bpy.types.Operator):
                     "volume": bool(obj.visible_volume_scatter),
                 })
 
-            char_r, ctr = _compute_outline_bounds(obj)
+            char_r, ctr, fx_r = _compute_outline_bounds(obj)
+            init_var = _pick_fresh_variation(scene)
+            init_vp = P.variation_params(init_var)
+
             obj[P.OUTLINE_TAG] = True
             obj[P.OUTLINE_SIZE_ATTR] = float(char_r)
             obj[P.OUTLINE_CENTER_ATTR] = ctr
@@ -623,30 +637,64 @@ class BLACKHOLE_OT_apply_outline(bpy.types.Operator):
             obj.id_properties_ui(BRIGHT).update(min=0, soft_max=4)
             obj[CLEAR] = DEFAULT_CLEAR
             obj.id_properties_ui(CLEAR).update(min=0, max=1, description="0 全黑，越往右越透出背后的东西")
+            obj[GRAVITY] = 0.0
+            obj.id_properties_ui(GRAVITY).update(min=0, max=1, description="近似轮廓背景引力偏折")
+            obj[RING_ANGLE] = float(init_vp["auto_angle"])
+            obj[P.ANGLE_AUTO_VAL_TAG] = float(init_vp["auto_angle"])
+            obj.id_properties_ui(RING_ANGLE).update(
+                min=0.0, max=360.0, description="光环展开段在画面中的位置（0° 在上方，顺时针增加）")
             obj[RING_THICKNESS] = DEFAULT_RING_THICKNESS
             obj.id_properties_ui(RING_THICKNESS).update(
                 min=0.1, soft_min=0.3, soft_max=3.0, max=5.0, description="轮廓光环相对物体尺寸的宽度倍率")
             obj[LIGHT] = True
             obj.visible_diffuse = obj.visible_shadow = obj.visible_volume_scatter = False
 
-            # Helper light goes into its own child collection under '黑洞'; user object stays put!
-            existing_l = [c for c in obj.children if c.get(ROLE) == "outline_light"]
-            if not existing_l:
+            # All helper objects go strictly into '黑洞 / <obj.name>'; user object stays in its own collection!
+            helper_col = COL.get_owned_collection(scene, obj)
+            if helper_col is None:
                 helper_col = COL.create_child_collection(scene, obj.name, obj.name)
                 obj[P.COLLECTION_NAME_TAG] = helper_col.name
+
+            existing_roles = {c.get(ROLE) for c in obj.children if c.get(ROLE)}
+            if "outline_light" not in existing_roles:
                 _attach_outline_light(scene, obj, helper_col, char_r, ctr)
+            if "outline_halo" not in existing_roles:
+                FX.create_outline_halo(context, obj, collection=helper_col)
+            if "haze" not in existing_roles:
+                FX.create_outline_haze(context, obj, char_r, ctr, collection=helper_col)
+            fx_scale = max(fx_r * P.VISIBLE, 0.05)
+            for r_key, creator in (
+                ("sparkles", FX.create_sparkles),
+                ("debris", FX.create_debris),
+                ("escape", FX.create_escape_particles),
+            ):
+                if r_key not in existing_roles:
+                    ch = creator(context, obj, collection=helper_col)
+                    ch.location = ctr
+                    ch.scale = (fx_scale, fx_scale, fx_scale)
 
             _APPLYING_PRESET = True
             try:
                 obj.bh_preset = "ENERGY_DOME"
-                obj.bh_variation = _pick_fresh_variation(scene)
+                obj.bh_variation = init_var
                 obj.bh_ring_style = "SPLIT"
                 obj.bh_color_scheme = "SPECTRAL"
                 obj.bh_main_color = (1.0, 0.45, 0.80)
                 obj.bh_glow_color = (1.0, 0.12, 0.56)
                 obj.bh_inner_color = (0.48, 0.18, 0.34)
                 obj.bh_split_arcs = True
+                obj.bh_arc_gap_len = P.DEFAULT_ARC_GAP_LEN
+                obj.bh_arc_gap_pos = P.DEFAULT_ARC_GAP_POS
                 obj.bh_crystal = False
+                obj.bh_haze = False
+                obj.bh_sparkles = False
+                obj.bh_debris = False
+                obj.bh_escape_particles = False
+                obj.bh_escape_amount = P.DEFAULT_ESCAPE_COUNT
+                obj.bh_particle_anim = False
+                obj.bh_particle_time = P.DEFAULT_PARTICLE_TIME
+                obj.bh_particle_layout = P.DEFAULT_PARTICLE_LAYOUT
+                obj.bh_particle_seed = P.DEFAULT_PARTICLE_SEED
                 obj.bh_surface_type = "NONE"
                 obj.bh_surface_strength = 1.0
                 obj.bh_surface_color = (0.86, 0.72, 1.0)
@@ -714,15 +762,16 @@ class BLACKHOLE_OT_remove_outline(bpy.types.Operator):
                 obj.visible_shadow = vinfo.get("shadow", True)
                 obj.visible_volume_scatter = vinfo.get("volume", True)
 
-            # Delete helper lights
+            # Delete ALL outline helpers (light, halo shell, haze, sparkles, debris, escape)
             for ch in list(obj.children):
-                if ch.get(ROLE) == "outline_light":
+                if ch.get(ROLE):
                     bpy.data.objects.remove(ch, do_unlink=True)
 
             # Remove outline custom properties cleanly
             for key in (P.OUTLINE_TAG, P.OUTLINE_SIZE_ATTR, P.OUTLINE_CENTER_ATTR,
                         P.OUTLINE_ORIG_MATS_TAG, P.OUTLINE_ORIG_VIS_TAG, P.COLLECTION_NAME_TAG,
-                        P.VAR_A_ATTR, P.VAR_B_ATTR, P.VAR_C_ATTR, P.VAR_D_ATTR, P.VAR_E_ATTR):
+                        P.ANGLE_AUTO_VAL_TAG, P.VAR_A_ATTR, P.VAR_B_ATTR, P.VAR_C_ATTR,
+                        P.VAR_D_ATTR, P.VAR_E_ATTR, P.LIGHT_MULT_ATTR):
                 if key in obj:
                     del obj[key]
             obj.update_tag()
@@ -770,7 +819,8 @@ class BLACKHOLE_OT_freeze_particles(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return is_v073(sphere_for(context.active_object))
+        obj = sphere_for(context.active_object)
+        return is_v077(obj) or is_outline_v077(obj)
 
     def execute(self, context):
         obj = sphere_for(context.active_object)
@@ -822,27 +872,20 @@ class BLACKHOLE_PT_panel(bpy.types.Panel):
             if GRAVITY in obj or outline:
                 r_g = layout.row()
                 r_g.enabled = not outline
-                if is_v074(obj):
+                if is_v077(obj) or outline:
                     r_g.prop(obj, "bh_gravity_ui", text="引力", slider=True)
-                elif not outline:
-                    r_g.prop(obj, f'["{GRAVITY}"]', text="引力", slider=True)
                 else:
-                    r_g.prop(obj, "bh_gravity_ui", text="引力（仅球体）", slider=True)
+                    r_g.prop(obj, f'["{GRAVITY}"]', text="引力", slider=True)
 
-            if RING_ANGLE in obj or outline:
-                r_a = layout.row()
-                r_a.enabled = not outline
-                if RING_ANGLE in obj:
-                    r_a.prop(obj, f'["{RING_ANGLE}"]', text="光环位置", slider=True)
+            if RING_ANGLE in obj:
+                layout.prop(obj, f'["{RING_ANGLE}"]', text="光环位置", slider=True)
 
             if RING_THICKNESS in obj:
                 layout.prop(obj, f'["{RING_THICKNESS}"]', text="光环厚度", slider=True)
 
-            if is_v074(obj) or outline:
+            if is_v077(obj) or outline:
                 layout.prop(obj, "bh_illuminate_ui", text="照亮周围")
-                r_vp = layout.row()
-                r_vp.enabled = not outline
-                r_vp.prop(obj, "bh_viewport_preview", text="视口预览" if not outline else "视口预览（仅球体）")
+                layout.prop(obj, "bh_viewport_preview", text="视口预览")
             else:
                 layout.prop(obj, f'["{LIGHT}"]', text="照亮周围")
 
@@ -874,7 +917,7 @@ class BLACKHOLE_PT_style_panel(bpy.types.Panel):
 
         layout.prop(obj, "bh_split_arcs", text="分色细弧")
         arcs_col = layout.column(align=True)
-        arcs_col.enabled = bool(obj.bh_split_arcs) and (not outline)
+        arcs_col.enabled = bool(obj.bh_split_arcs)
         arcs_col.prop(obj, "bh_arc_gap_len", text="断口长度", slider=True)
         arcs_col.prop(obj, "bh_arc_gap_pos", text="断口位置", slider=True)
 
@@ -914,20 +957,19 @@ class BLACKHOLE_PT_style_panel(bpy.types.Panel):
         layout.separator()
         layout.prop(obj, "bh_crystal", text="晶体面")
 
-        sphere_fx = layout.column()
-        sphere_fx.enabled = not outline
-        sphere_fx.prop(obj, "bh_haze", text="体积雾")
-        sphere_fx.prop(obj, "bh_sparkles", text="闪光微尘")
-        sphere_fx.prop(obj, "bh_debris", text="碎石")
-        row = sphere_fx.row()
-        row.enabled = bool(obj.bh_debris) and (not outline)
+        fx_col = layout.column()
+        fx_col.prop(obj, "bh_haze", text="体积雾")
+        fx_col.prop(obj, "bh_sparkles", text="闪光微尘")
+        fx_col.prop(obj, "bh_debris", text="碎石")
+        row = fx_col.row()
+        row.enabled = bool(obj.bh_debris)
         row.prop(obj, "bh_debris_material", text="碎石材质")
-        sphere_fx.prop(obj, "bh_escape_particles", text="逸散粒子")
-        row_esc = sphere_fx.row()
-        row_esc.enabled = bool(obj.bh_escape_particles) and (not outline)
+        fx_col.prop(obj, "bh_escape_particles", text="逸散粒子")
+        row_esc = fx_col.row()
+        row_esc.enabled = bool(obj.bh_escape_particles)
         row_esc.prop(obj, "bh_escape_amount", text="数量", slider=True)
 
-        if (not outline) and (obj.bh_escape_particles or obj.bh_debris or obj.bh_sparkles):
+        if obj.bh_escape_particles or obj.bh_debris or obj.bh_sparkles:
             pbox = layout.box()
             pbox.prop(obj, "bh_particle_layout", text="分布方式")
             pbox.prop(obj, "bh_particle_seed", text="随机种子")
@@ -1066,7 +1108,7 @@ def _on_depsgraph_update(scene, depsgraph):
             _RECONCILING_COLS = False
     if mat_upd or sc_upd:
         for obj in scene.objects:
-            if not is_v074(obj):
+            if not (is_v077(obj) or is_outline_v077(obj)):
                 continue
             if mat_upd and obj.bh_debris and getattr(obj, "bh_debris_material", None) is None:
                 FX.sync_debris_material(obj)
