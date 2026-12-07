@@ -104,7 +104,7 @@ def shared_haze_material():
     wisp_raw = m("ADD", m("MULTIPLY", n_coarse, .72), m("MULTIPLY", n_fine, .28))
     wisps = g.ramp(wisp_raw, [(.34, 0.0), (.54, .28), (.72, .85), (.88, 1.0)], "雾缕对比")
 
-    inner_cut = g.ramp_range(r, 0.84, 1.08, [(0.84, 0.0), (1.08, 1.0)], "暗核清空")
+    inner_cut = g.ramp_range(r, 1.01, 1.18, [(1.01, 0.0), (1.18, 1.0)], "暗核清空")
     outer_cut = g.ramp_range(r, 1.65, 2.30, [(1.65, 1.0), (2.05, .32), (2.30, 0.0)], "外边界归零")
     plume_env = g.ramp_range(r_plume, 0.40, 1.85, [(0.40, 1.0), (1.05, .62), (1.50, .18), (1.85, 0.0)], "侧向逸散")
     side_bias = m("ADD", .45, m("MULTIPLY", .75, g.clamp01(m("ADD", m("DIVIDE", along, m("MAXIMUM", r, .5)), .35))))
@@ -115,13 +115,18 @@ def shared_haze_material():
     bright = g.attribute(P.BRIGHT)
     em_strength = m("MULTIPLY", m("MULTIPLY", field, 1.65), bright)
 
-    vol = g.node("ShaderNodeVolumePrincipled", "体积雾着色", [
+    # 0.8.2: Pure self-emissive volume + pure absorption (ZERO volume scatter!) so the haze
+    # never picks up scene lighting or washes out into a grey ball in bright daylight.
+    em_vol = g.node("ShaderNodeEmission", "体积雾自发光", [
         ("Color", glow_col),
-        ("Density", m("MULTIPLY", field, .14)),
-        ("Anisotropy", .35),
-        ("Emission Strength", em_strength),
-        ("Emission Color", glow_col),
+        ("Strength", em_strength),
+    ]).outputs["Emission"]
+    abs_col = g.mix_vec(0.24, glow_col, (0.04, 0.005, 0.14))
+    abs_vol = g.node("ShaderNodeVolumeAbsorption", "体积雾日光衬底", [
+        ("Color", abs_col),
+        ("Density", m("MULTIPLY", field, .42)),
     ]).outputs["Volume"]
+    vol = g.shader("AddShader", "纯自发光体积雾", em_vol, abs_vol)
     lp = g.node("ShaderNodeLightPath", "体积光路")
     vol_gated = g.node("ShaderNodeMixShader", "跳过阴影体积步进",
                        [(0, lp.outputs["Is Shadow Ray"]), (1, vol)]).outputs[0]
@@ -1226,7 +1231,8 @@ def shared_escape_dot_material():
                         v("SCALE", base_col, m("MULTIPLY", halo_w, 2.1))),
                m("MULTIPLY", bright, fade))
     em = g.shader("Emission", "光点发光", em_vec, 1.0)
-    trans = g.shader("BsdfTransparent", "光点透明")
+    dot_back = m("SUBTRACT", 1.0, m("MULTIPLY", m("MULTIPLY", halo_w, fade), 0.38))
+    trans = g.shader("BsdfTransparent", "光点透明", dot_back)
     surf = g.shader("AddShader", "光点加法柔晕", trans, em)
 
     out = g.node("ShaderNodeOutputMaterial", "输出", [("Surface", surf)])
@@ -1725,8 +1731,10 @@ def sync_outline_halo(target_obj, gravity_on=False):
     if halo is None:
         return
     style_id = getattr(target_obj, "bh_ring_style", "SPLIT")
-    filament_strength = target_obj.bh_filaments
-    enabled = (style_id != "THIN_EDGE" or filament_strength > 0.0) and not (
+    filament_strength = float(getattr(target_obj, "bh_filaments", 0.0))
+    filament_reach = float(getattr(target_obj, "bh_filament_reach", P.DEFAULT_FILAMENT_REACH))
+    starfield_strength = float(getattr(target_obj, "bh_starfield", 0.0))
+    enabled = (style_id != "THIN_EDGE" or filament_strength > 0.0 or starfield_strength > 0.0) and not (
         target_obj.get(P.MERGE_GROUP_TAG) and not bool(getattr(target_obj, "bh_merge_enabled", True))
     )
     dirty = _set_fx_enabled(halo, enabled)
@@ -1771,6 +1779,8 @@ def sync_outline_halo(target_obj, gravity_on=False):
         (P.ARC_GAP_POS_ATTR, float(target_obj.get(P.ARC_GAP_POS_ATTR, P.DEFAULT_ARC_GAP_POS))),
         (P.RAINBOW_RIM_ATTR, float(target_obj.get(P.RAINBOW_RIM_ATTR, 0.0))),
         (P.FILAMENT_ATTR, filament_strength),
+        (P.FILAMENT_REACH_ATTR, filament_reach),
+        (P.STARFIELD_ATTR, starfield_strength),
         (P.VAR_A_ATTR, tuple(target_obj.get(P.VAR_A_ATTR, (0.0, 1.0, 0.0)))),
         (P.VAR_B_ATTR, tuple(target_obj.get(P.VAR_B_ATTR, (0.0, 0.0, 0.0)))),
         (P.VAR_C_ATTR, tuple(target_obj.get(P.VAR_C_ATTR, (0.0, 0.0, 0.0)))),
@@ -1796,6 +1806,7 @@ def sync_outline_halo(target_obj, gravity_on=False):
         gravity_on=bool(gravity_on),
         rainbow_on=(float(getattr(target_obj, "bh_rainbow_rim", 0.0)) > 1e-4),
         filament_on=filament_strength > 0.0,
+        starfield_on=starfield_strength > 0.0,
     )
     dirty |= _set_gn_material(halo, "材质", mat)
     if halo.data:

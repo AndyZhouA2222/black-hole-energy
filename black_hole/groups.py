@@ -410,7 +410,9 @@ def create_merge_group(context, members, sync_outline_fn):
     grp_obj.bh_inner_color = tuple(first_sphere.bh_inner_color)
     grp_obj.bh_split_arcs = bool(first_sphere.bh_split_arcs)
     grp_obj.bh_rainbow_rim = float(first_sphere.bh_rainbow_rim)
-    grp_obj.bh_filaments = first_sphere.bh_filaments
+    grp_obj.bh_filaments = float(first_sphere.bh_filaments)
+    grp_obj.bh_filament_reach = float(first_sphere.bh_filament_reach)
+    grp_obj.bh_starfield = float(first_sphere.bh_starfield)
     grp_obj.bh_arc_gap_len = float(first_sphere.bh_arc_gap_len)
     grp_obj.bh_arc_gap_pos = float(first_sphere.bh_arc_gap_pos)
     grp_obj.bh_crystal = bool(first_sphere.bh_crystal)
