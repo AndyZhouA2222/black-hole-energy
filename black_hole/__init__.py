@@ -6,7 +6,7 @@ and collection management for 黑洞能源 0.8.4."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 8, 4),
+    "version": (0, 8, 5),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
     "description": "高性能多预设黑洞、贴球分色细弧与全圆均衡光丝、铜金吸积光带、可换星云图、解析融球融合与任意物体轮廓光环",
@@ -273,6 +273,7 @@ def sync_outline_object(obj, force_full=False):
 
     if GRP.is_merge_group(obj):
         dirty |= FX._set_gn_material(obj, "材质", mat)
+    COL.remember_outline_material(COL.get_owned_collection(bpy.context.scene, obj), mat)
 
     S.sync_light_colors(obj)
     # Gravity refraction is intentionally disabled on outline objects (single-layer low-poly shell
@@ -296,31 +297,7 @@ def sync_black_hole(obj, force_full=False):
     dirty |= _set_attr_if_changed(obj, P.ARC_GAP_LEN_ATTR, float(obj.bh_arc_gap_len))
     dirty |= _set_attr_if_changed(obj, P.ARC_GAP_POS_ATTR, float(obj.bh_arc_gap_pos))
 
-    surf_img = getattr(obj, "bh_surface_image", None)
-    if surf_img is not None and surf_img.name not in bpy.data.images:
-        surf_img = None
-    active_img = surf_img if obj.bh_surface_type in ("TEXTURE", "LASER") else None
-    neb_img = _valid_nebula_image(obj)
-    gravity_on = float(obj.get(GRAVITY, DEFAULT_GRAVITY)) > 1e-6
-    light_on = bool(obj.get(LIGHT, True))
-
-    mat_car, mat_con = S.shared_core_materials(
-        style_id=obj.bh_ring_style,
-        scheme_mode=obj.bh_color_scheme,
-        split_arcs=bool(obj.bh_split_arcs),
-        arc_gap_on=(float(obj.bh_arc_gap_len) > 1e-4),
-        crystal=bool(obj.bh_crystal),
-        surf_type=obj.bh_surface_type,
-        surface_image=active_img,
-        disturb=obj.bh_disturbance,
-        gravity_on=gravity_on,
-        light_on=light_on,
-        rainbow_on=(float(obj.bh_rainbow_rim) > 1e-4),
-        inst_var_on=(float(obj.get(P.INSTANCE_VAR_ATTR, 0.0)) > 0.5),
-        filament_on=obj.bh_filaments > 0.0,
-        starfield_on=obj.bh_starfield > 0.0,
-        nebula_image=neb_img,
-    )
+    mat_car, mat_con = S.sphere_materials_for_object(obj)
     if obj.data:
         mats = obj.data.materials
         if len(mats) == 0:
@@ -352,7 +329,7 @@ def sync_black_hole(obj, force_full=False):
             sc = getattr(bpy.context, "scene", None)
             if sc is not None:
                 for ob in list(sc.objects):
-                    if GRP.is_array_or_mirror(ob) and ob.get(P.ARRAY_SOURCE_TAG) == obj.name:
+                    if GRP.is_array_or_mirror(ob) and GRP.get_source_sphere(ob, sc) == obj:
                         GRP.sync_array_mirror(ob, sync_black_hole, scene=sc)
         finally:
             _SYNCING_GROUPS = False
@@ -456,7 +433,7 @@ def _on_nebula_image_update(obj, context):
             sc = getattr(bpy.context, "scene", None)
             if sc is not None:
                 for ob in list(sc.objects):
-                    if GRP.is_array_or_mirror(ob) and ob.get(P.ARRAY_SOURCE_TAG) == obj.name:
+                    if GRP.is_array_or_mirror(ob) and GRP.get_source_sphere(ob, sc) == obj:
                         GRP.sync_array_mirror(ob, sync_black_hole, scene=sc)
         finally:
             _SYNCING_GROUPS = False
@@ -615,41 +592,44 @@ def ball_core_two_slot(name, r_contact=CONTACT_B, r_carrier=CARRIER, u_seg=64, v
 
 def _attach_sphere_helpers(scene, sphere, child_col):
     """Create all helper children (lens, light, haze, sparkles, debris, escape) strictly inside child_col."""
-    lens_mesh = ball("黑洞 · 透镜", LENS, u_seg=32, v_seg=16)
-    shell = bpy.data.objects.new("黑洞 · 引力壳", lens_mesh)
-    child_col.objects.link(shell)
-    shell.parent = sphere
-    shell[ROLE] = "lens"
-    shell.visible_diffuse = shell.visible_shadow = shell.visible_volume_scatter = False
-    lens_mesh.materials.append(S.shared_lens_material())
-    shell.display_type = "WIRE"
-    shell.hide_select = True
-    shell.hide_render = True
-    S.drive(shell, "hide_viewport", sphere, "g <= 0", g=f'["{GRAVITY}"]')
+    roles = {child.get(ROLE) for child in sphere.children}
+    if "lens" not in roles:
+        lens_mesh = ball("黑洞 · 透镜", LENS, u_seg=32, v_seg=16)
+        shell = bpy.data.objects.new("黑洞 · 引力壳", lens_mesh)
+        child_col.objects.link(shell)
+        shell.parent = sphere
+        shell[ROLE] = "lens"
+        shell.visible_diffuse = shell.visible_shadow = shell.visible_volume_scatter = False
+        lens_mesh.materials.append(S.shared_lens_material())
+        shell.display_type = "WIRE"
+        shell.hide_select = True
+        shell.hide_render = True
+        S.drive(shell, "hide_viewport", sphere, "g <= 0", g=f'["{GRAVITY}"]')
 
-    lamp = bpy.data.lights.new("黑洞 · 接触与环境光", "POINT")
-    lamp.cycles.use_multiple_importance_sampling = True
-    S.light_profile(lamp, sphere)
-    light = bpy.data.objects.new("黑洞 · 周围照明", lamp)
-    child_col.objects.link(light)
-    light.visible_camera = False
-    light.visible_glossy = True
-    light.visible_transmission = False
-    light.parent = sphere
-    light[TAG] = True
-    light[ROLE] = "light"
-    S.drive(lamp, "energy", sphere,
-            f"{BASE_WATTS} * bright * mult * r * r",
-            bright=f'["{BRIGHT}"]', mult=f'["{P.LIGHT_MULT_ATTR}"]', r="scale[0]")
-    S.drive(lamp, "shadow_soft_size", sphere, f"abs(r) * {LAMP_B / VISIBLE}", r="scale[0]")
-    for path in ("hide_viewport", "hide_render"):
-        S.drive(light, path, sphere, "1 - enabled", enabled=f'["{LIGHT}"]')
+    if "light" not in roles:
+        lamp = bpy.data.lights.new("黑洞 · 接触与环境光", "POINT")
+        lamp.cycles.use_multiple_importance_sampling = True
+        S.light_profile(lamp, sphere)
+        light = bpy.data.objects.new("黑洞 · 周围照明", lamp)
+        child_col.objects.link(light)
+        light.visible_camera = False
+        light.visible_glossy = True
+        light.visible_transmission = False
+        light.parent = sphere
+        light[TAG] = True
+        light[ROLE] = "light"
+        S.drive(lamp, "energy", sphere,
+                f"{BASE_WATTS} * bright * mult * r * r",
+                bright=f'["{BRIGHT}"]', mult=f'["{P.LIGHT_MULT_ATTR}"]', r="scale[0]")
+        S.drive(lamp, "shadow_soft_size", sphere, f"abs(r) * {LAMP_B / VISIBLE}", r="scale[0]")
+        for path in ("hide_viewport", "hide_render"):
+            S.drive(light, path, sphere, "1 - enabled", enabled=f'["{LIGHT}"]')
 
-    # Dummy context-like holder not needed: pass collection explicitly to FX builders!
-    FX.create_haze(bpy.context, sphere, collection=child_col)
-    FX.create_sparkles(bpy.context, sphere, collection=child_col)
-    FX.create_debris(bpy.context, sphere, collection=child_col)
-    FX.create_escape_particles(bpy.context, sphere, collection=child_col)
+    for role, create in (("haze", FX.create_haze), ("sparkles", FX.create_sparkles),
+                         ("debris", FX.create_debris), ("escape", FX.create_escape_particles)):
+        if role not in roles:
+            create(bpy.context, sphere, collection=child_col)
+    COL.mark_helpers(child_col, sphere, sphere.children)
     sync_black_hole(sphere)
 
 
@@ -799,10 +779,17 @@ class BLACKHOLE_OT_delete_black_hole(bpy.types.Operator):
         if not obj or is_outline_v073(obj):
             return {"CANCELLED"}
         scene = context.scene
-        to_remove = list(obj.children) + [obj]
-        for o in to_remove:
-            bpy.data.objects.remove(o, do_unlink=True)
-        COL.cleanup_empty_collections(scene)
+        _reconcile_scene(scene)
+        col = COL.get_owned_collection(scene, obj)
+        for ctrl in list(scene.objects):
+            if GRP.is_array_or_mirror(ctrl) and GRP.get_source_sphere(ctrl, scene) == obj:
+                GRP.remove_array_mirror(scene, ctrl, sync_black_hole)
+        if col and col.objects.get(obj.name) == obj:
+            COL.remove_owned_objects(col, [child for child in obj.children if child.get(ROLE)] + [obj])
+        else:
+            bpy.data.objects.remove(obj, do_unlink=True)
+        _reconcile_scene(scene)
+        context.view_layer.update()
         return {"FINISHED"}
 
 
@@ -928,6 +915,7 @@ class BLACKHOLE_OT_apply_outline(bpy.types.Operator):
             finally:
                 _APPLYING_PRESET = False
 
+            COL.mark_helpers(helper_col, obj, obj.children)
             sync_outline_object(obj)
             applied += 1
 
@@ -1090,6 +1078,11 @@ class BLACKHOLE_OT_merge_selected(bpy.types.Operator):
         members = self._collect_members(context)
         if len(members) < 2:
             return {"CANCELLED"}
+        _reconcile_scene(context.scene)
+        context.view_layer.update()
+        members = self._collect_members(context)
+        if len(members) < 2:
+            return {"CANCELLED"}
         _APPLYING_PRESET = True
         try:
             grp = GRP.create_merge_group(context, members, sync_outline_object)
@@ -1102,6 +1095,7 @@ class BLACKHOLE_OT_merge_selected(bpy.types.Operator):
             s.select_set(False)
         grp.select_set(True)
         context.view_layer.objects.active = grp
+        context.view_layer.update()
         return {"FINISHED"}
 
 
@@ -1128,13 +1122,14 @@ class BLACKHOLE_OT_split_merge_group(bpy.types.Operator):
                 if m.name in context.scene.objects and not m.hide_viewport:
                     m.select_set(True)
             context.view_layer.objects.active = members[0]
+        context.view_layer.update()
         return {"FINISHED"}
 
 
 class BLACKHOLE_OT_create_array(bpy.types.Operator):
     bl_idname = "blackhole.create_array"
     bl_label = "阵列"
-    bl_description = "以集合实例化方式实时阵列当前黑洞（完整保留光环、照明、体积雾与粒子，支持外观/粒子独立变化）"
+    bl_description = "实时阵列当前黑洞（完整保留光环、照明、体积雾与粒子，支持外观/粒子独立变化）"
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -1147,6 +1142,13 @@ class BLACKHOLE_OT_create_array(bpy.types.Operator):
         src = sphere_for(context.active_object)
         if not is_v079(src):
             return {"CANCELLED"}
+        _reconcile_scene(context.scene)
+        col = COL.get_owned_collection(context.scene, src)
+        if src.type != "MESH" or src.data is None or not src.data.polygons or col is None:
+            self.report({"WARNING"}, "找不到可用的黑洞主体或专用集合")
+            return {"CANCELLED"}
+        _attach_sphere_helpers(context.scene, src, col)
+        context.view_layer.update()
         _APPLYING_PRESET = True
         try:
             ctrl = GRP.create_array_or_mirror(context, src, "ARRAY", sync_black_hole)
@@ -1157,13 +1159,14 @@ class BLACKHOLE_OT_create_array(bpy.types.Operator):
             s.select_set(False)
         ctrl.select_set(True)
         context.view_layer.objects.active = ctrl
+        context.view_layer.update()
         return {"FINISHED"}
 
 
 class BLACKHOLE_OT_create_mirror(bpy.types.Operator):
     bl_idname = "blackhole.create_mirror"
     bl_label = "镜像"
-    bl_description = "以负缩放集合实例化方式实时镜像当前黑洞（完整保留光环方位、细弧、照明与粒子）"
+    bl_description = "实时镜像当前黑洞（完整保留光环方位、细弧、照明与粒子）"
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -1176,6 +1179,13 @@ class BLACKHOLE_OT_create_mirror(bpy.types.Operator):
         src = sphere_for(context.active_object)
         if not is_v079(src):
             return {"CANCELLED"}
+        _reconcile_scene(context.scene)
+        col = COL.get_owned_collection(context.scene, src)
+        if src.type != "MESH" or src.data is None or not src.data.polygons or col is None:
+            self.report({"WARNING"}, "找不到可用的黑洞主体或专用集合")
+            return {"CANCELLED"}
+        _attach_sphere_helpers(context.scene, src, col)
+        context.view_layer.update()
         _APPLYING_PRESET = True
         try:
             ctrl = GRP.create_array_or_mirror(context, src, "MIRROR", sync_black_hole)
@@ -1186,6 +1196,7 @@ class BLACKHOLE_OT_create_mirror(bpy.types.Operator):
             s.select_set(False)
         ctrl.select_set(True)
         context.view_layer.objects.active = ctrl
+        context.view_layer.update()
         return {"FINISHED"}
 
 
@@ -1203,6 +1214,12 @@ class BLACKHOLE_OT_realize_array_mirror(bpy.types.Operator):
         ctrl = ctrl_for(context.active_object)
         if ctrl is None:
             return {"CANCELLED"}
+        src = GRP.get_source_sphere(ctrl, context.scene)
+        if src is None or src.data is None or not src.data.polygons:
+            self.report({"WARNING"}, "找不到可用的阵列或镜像源")
+            return {"CANCELLED"}
+        GRP.sync_array_mirror(ctrl, sync_black_hole, scene=context.scene)
+        context.view_layer.update()
         realized = GRP.realize_array_mirror(context, ctrl, _clone_sphere_for_realize, sync_black_hole)
         if realized:
             for s in context.selected_objects:
@@ -1210,6 +1227,8 @@ class BLACKHOLE_OT_realize_array_mirror(bpy.types.Operator):
             for sp in realized:
                 sp.select_set(True)
             context.view_layer.objects.active = realized[0]
+        _reconcile_scene(context.scene)
+        context.view_layer.update()
         return {"FINISHED"}
 
 
@@ -1233,6 +1252,8 @@ class BLACKHOLE_OT_remove_array_mirror(bpy.types.Operator):
                 s.select_set(False)
             src.select_set(True)
             context.view_layer.objects.active = src
+        _reconcile_scene(context.scene)
+        context.view_layer.update()
         return {"FINISHED"}
 
 
@@ -1618,41 +1639,88 @@ _CLASSES = (
 )
 
 
+_PENDING_SCENES = {}
+
+
+def _reconcile_scene(scene, updates=()):
+    global _RECONCILING_COLS, _SYNCING_GROUPS
+    if _RECONCILING_COLS:
+        return
+    _RECONCILING_COLS = _SYNCING_GROUPS = True
+    try:
+        COL.reconcile_collections(scene, rebuild_helpers_fn=_attach_sphere_helpers)
+        owners = [obj for obj in scene.objects if is_v080(obj) or is_outline_v080(obj)]
+        preview_sources = [obj for obj in owners if obj.bh_viewport_preview and GRP.has_particles(obj)]
+        limit = GRP.PREVIEW_PARTICLE_LIMIT
+        skipped_fx = set(preview_sources[limit:])
+        GRP.reconcile_live_groups(scene, sync_black_hole, sync_outline_object,
+                                  repair_source_fn=_attach_sphere_helpers,
+                                  preview_slots=max(limit - len(preview_sources), 0))
+        COL.cleanup_orphan_collections(scene)
+        for obj in scene.objects:
+            if not (is_v080(obj) or is_outline_v080(obj)):
+                continue
+            if "MATERIAL" in updates and obj.bh_debris and obj.bh_debris_material is None:
+                FX.sync_debris_material(obj)
+            if "IMAGE" in updates and (obj.bh_filaments > 0.0 or obj.bh_starfield > 0.0):
+                if obj.bh_nebula_image is None:
+                    _on_nebula_image_update(obj, None)
+            if "SCENE" in updates or obj.bh_viewport_preview:
+                FX.sync_fx_children(obj, scene=scene, skip_preview_fx=obj in skipped_fx)
+    finally:
+        _RECONCILING_COLS = _SYNCING_GROUPS = False
+
+
+def _flush_scene_updates():
+    if bpy.app.is_job_running("RENDER"):
+        return 0.1
+    if bpy.context.mode != "OBJECT":
+        return 0.1
+    pending = list(_PENDING_SCENES.items())
+    _PENDING_SCENES.clear()
+    for name, updates in pending:
+        scene = bpy.data.scenes.get(name)
+        if scene:
+            _reconcile_scene(scene, updates)
+            if bpy.context.scene == scene and bpy.context.view_layer:
+                bpy.context.view_layer.update()
+    return 0.0 if _PENDING_SCENES else None
+
+
+def _queue_scene_update(scene, updates=()):
+    _PENDING_SCENES.setdefault(scene.name, set()).update(updates)
+    if not bpy.app.timers.is_registered(_flush_scene_updates):
+        bpy.app.timers.register(_flush_scene_updates, first_interval=0.0)
+
+
 @bpy.app.handlers.persistent
 def _on_depsgraph_update(scene, depsgraph):
-    """Cheap selective sync:
-    - MATERIAL update -> restore default rock if a picked 碎石材质 was deleted.
-    - SCENE update -> keep CAMERA-mode FX pointed at scene.camera (zero cost on normal frames!).
-    - OBJECT / COLLECTION update -> reconcile renamed/duplicated collections, live merge groups & array/mirror offsets."""
-    global _RECONCILING_COLS
-    mat_upd = depsgraph.id_type_updated("MATERIAL")
-    img_upd = depsgraph.id_type_updated("IMAGE")
-    sc_upd = depsgraph.id_type_updated("SCENE")
-    obj_upd = depsgraph.id_type_updated("OBJECT") or depsgraph.id_type_updated("COLLECTION")
-    if not mat_upd and not img_upd and not sc_upd and not obj_upd:
+    if _RECONCILING_COLS or depsgraph.mode != "VIEWPORT":
         return
-    if obj_upd and not _RECONCILING_COLS:
-        _RECONCILING_COLS = True
-        try:
-            COL.reconcile_collections(scene, rebuild_helpers_fn=_attach_sphere_helpers)
-            GRP.reconcile_live_groups(scene, sync_black_hole, sync_outline_object)
-        finally:
-            _RECONCILING_COLS = False
-    if mat_upd or img_upd or sc_upd:
-        for obj in scene.objects:
-            if not (is_v077(obj) or is_outline_v077(obj)):
-                continue
-            if mat_upd and obj.bh_debris and getattr(obj, "bh_debris_material", None) is None:
-                FX.sync_debris_material(obj)
-            if img_upd and (obj.bh_filaments > 0.0 or obj.bh_starfield > 0.0):
-                if getattr(obj, "bh_nebula_image", None) is None:
-                    _on_nebula_image_update(obj, None)
-            if sc_upd:
-                FX.sync_scene_camera_for_hole(obj, scene=scene)
+    updates = {kind for kind in ("MATERIAL", "IMAGE", "SCENE", "OBJECT", "COLLECTION")
+               if depsgraph.id_type_updated(kind)}
+    if updates and COL.find_root_collection(scene) is not None:
+        _queue_scene_update(scene, updates)
+
+
+@bpy.app.handlers.persistent
+def _on_restore(_):
+    _PENDING_SCENES.clear()
+    for scene in bpy.data.scenes:
+        if COL.find_root_collection(scene):
+            _queue_scene_update(scene, {"SCENE"})
+
+
+def _queue_initial_update():
+    _on_restore(None)
+    return None
 
 
 _HANDLER_PAIRS = (
     ("depsgraph_update_post", _on_depsgraph_update),
+    ("load_post", _on_restore),
+    ("undo_post", _on_restore),
+    ("redo_post", _on_restore),
 )
 
 
@@ -1665,9 +1733,15 @@ def register():
         hlist = getattr(bpy.app.handlers, hname)
         if fn not in hlist:
             hlist.append(fn)
+    if not bpy.app.timers.is_registered(_queue_initial_update):
+        bpy.app.timers.register(_queue_initial_update, first_interval=0.0)
 
 
 def unregister():
+    for callback in (_queue_initial_update, _flush_scene_updates):
+        if bpy.app.timers.is_registered(callback):
+            bpy.app.timers.unregister(callback)
+    _PENDING_SCENES.clear()
     for hname, fn in _HANDLER_PAIRS:
         hlist = getattr(bpy.app.handlers, hname)
         if fn in hlist:

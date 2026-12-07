@@ -235,7 +235,7 @@ def _gn_vp_count(tree, full_count, vp_ratio, vp_sock):
     return _gn_math(tree, "MAXIMUM", _gn_math(tree, "ROUND", _gn_math(tree, "MULTIPLY", full_count, scale)), 1.0)
 
 
-def _gn_camera_basis(tree, cam_obj_sock):
+def _gn_camera_basis(tree, cam_obj_sock, ortho):
     """Build orthonormal (U=right, V=up, W=to-camera) vectors in object-local space using
     Object Info (RELATIVE) pointed at scene.camera. Fallback to (X, Z, -Y) if no camera."""
     oinfo = tree.nodes.new("GeometryNodeObjectInfo")
@@ -246,12 +246,20 @@ def _gn_camera_basis(tree, cam_obj_sock):
     has_cam = _gn_math(tree, "GREATER_THAN", cam_len, 1e-4)
 
     # W = toward camera (normalized); fallback (0, -1, 0)
-    w_raw = _gn_vec(tree, "NORMALIZE", cam_loc)
+    direction = tree.nodes.new("ShaderNodeVectorRotate")
+    direction.rotation_type = "EULER_XYZ"
+    direction.inputs["Vector"].default_value = (0.0, 0.0, 1.0)
+    tree.links.new(oinfo.outputs["Rotation"], direction.inputs["Rotation"])
+    aim = tree.nodes.new("GeometryNodeSwitch")
+    aim.input_type = "VECTOR"
+    tree.links.new(ortho, aim.inputs["Switch"])
+    tree.links.new(_gn_vec(tree, "NORMALIZE", cam_loc), aim.inputs["False"])
+    tree.links.new(direction.outputs["Vector"], aim.inputs["True"])
     sw_w = tree.nodes.new("GeometryNodeSwitch")
     sw_w.input_type = "VECTOR"
     tree.links.new(has_cam, sw_w.inputs["Switch"])
     sw_w.inputs["False"].default_value = (0.0, -1.0, 0.0)
-    tree.links.new(w_raw, sw_w.inputs["True"])
+    tree.links.new(aim.outputs["Output"], sw_w.inputs["True"])
     W = sw_w.outputs["Output"]
 
     # Pick stable up reference: (0,0,1) unless |W.z| > 0.98, then (0,1,0)
@@ -267,29 +275,51 @@ def _gn_camera_basis(tree, cam_obj_sock):
     # U = right = normalize(cross(up_ref, W)), V = up = normalize(cross(W, U))
     U = _gn_vec(tree, "NORMALIZE", _gn_vec(tree, "CROSS_PRODUCT", sw_up.outputs["Output"], W))
     V = _gn_vec(tree, "NORMALIZE", _gn_vec(tree, "CROSS_PRODUCT", W, U))
-    return U, V, W, cam_len, has_cam
+    return U, V, W, cam_len, ortho
 
 
-def _gn_push_off_disc(tree, pos_vec, cam_info, r_clear_b, spread_b, idx_sock, user_seed_sock, seed_salt=4100):
+def _gn_instance_radius(tree, scale, prototype_radius=1.0):
+    separate = tree.nodes.new("ShaderNodeSeparateXYZ")
+    tree.links.new(scale, separate.inputs["Vector"])
+    x, y, z = separate.outputs
+    largest = _gn_math(tree, "MAXIMUM", x, _gn_math(tree, "MAXIMUM", y, z))
+    return _gn_math(tree, "MULTIPLY", largest, prototype_radius)
+
+
+def _gn_push_off_disc(tree, pos_vec, cam_info, r_clear_b, spread_b, idx_sock, user_seed_sock, seed_salt=4100,
+                      piece_radius=0.0):
     """Push any piece in front of the black disc radially outward in perspective picture space
     so particles/rocks/glowing orbs NEVER clutter the dark core from the scene camera's view.
     Pieces behind the hole (depth_w <= -0.12 R) are left untouched (naturally occluded by the hole)."""
     if cam_info is None or r_clear_b <= 0.0:
         return pos_vec
-    U, V, W, cam_len, has_cam = cam_info
+    U, V, W, cam_len, ortho = cam_info
     depth_w = _gn_vec(tree, "DOT_PRODUCT", pos_vec, W)
     p_perp = _gn_vec(tree, "SUBTRACT", pos_vec, _gn_vec(tree, "SCALE", W, depth_w))
     r_perp = _gn_vec(tree, "LENGTH", p_perp)
 
     cam_safe = _gn_math(tree, "MAXIMUM", cam_len, 1.0)
     denom = _gn_math(tree, "MAXIMUM", _gn_math(tree, "SUBTRACT", cam_safe, depth_w), _gn_math(tree, "MULTIPLY", cam_safe, 0.15))
-    scale_p = _gn_math(tree, "DIVIDE", cam_safe, denom)
+    scale = tree.nodes.new("GeometryNodeSwitch")
+    scale.input_type = "FLOAT"
+    tree.links.new(ortho, scale.inputs["Switch"])
+    tree.links.new(_gn_math(tree, "DIVIDE", cam_safe, denom), scale.inputs["False"])
+    scale.inputs["True"].default_value = 1.0
+    scale_p = scale.outputs["Output"]
     r_pic = _gn_math(tree, "MULTIPLY", r_perp, scale_p)
 
-    r_clear_loc = float(r_clear_b) / P.VISIBLE
-    in_front = _gn_math(tree, "GREATER_THAN", depth_w, -0.12 / P.VISIBLE)
+    near_denom = _gn_math(tree, "MAXIMUM", _gn_math(tree, "SUBTRACT", denom, piece_radius),
+                          _gn_math(tree, "MULTIPLY", cam_safe, 0.15))
+    near_scale = tree.nodes.new("GeometryNodeSwitch")
+    near_scale.input_type = "FLOAT"
+    tree.links.new(ortho, near_scale.inputs["Switch"])
+    tree.links.new(_gn_math(tree, "DIVIDE", cam_safe, near_denom), near_scale.inputs["False"])
+    near_scale.inputs["True"].default_value = 1.0
+    margin = _gn_math(tree, "MULTIPLY", piece_radius, near_scale.outputs["Output"])
+    r_clear_loc = _gn_math(tree, "ADD", float(r_clear_b) / P.VISIBLE, margin)
+    in_front = _gn_math(tree, "GREATER_THAN", _gn_math(tree, "ADD", depth_w, piece_radius), -0.12 / P.VISIBLE)
     inside_disc = _gn_math(tree, "LESS_THAN", r_pic, r_clear_loc)
-    need_push = _gn_math(tree, "MULTIPLY", has_cam, _gn_math(tree, "MULTIPLY", in_front, inside_disc))
+    need_push = _gn_math(tree, "MULTIPLY", in_front, inside_disc)
 
     # Deterministic fallback direction if a piece lands dead-center on the camera axis
     seed_f = user_seed_sock if user_seed_sock is not None else 0.0
@@ -306,7 +336,7 @@ def _gn_push_off_disc(tree, pos_vec, cam_info, r_clear_b, spread_b, idx_sock, us
 
     # Organic radial scatter into the lively rim zone [r_clear_b, r_clear_b + spread_b] (no rigid ring!)
     r_jitter = _gn_rand(tree, 0.0, float(spread_b), seed_salt, idx_sock, user_seed_sock)
-    r_target_pic = _gn_math(tree, "DIVIDE", _gn_math(tree, "ADD", float(r_clear_b), r_jitter), P.VISIBLE)
+    r_target_pic = _gn_math(tree, "ADD", r_clear_loc, _gn_math(tree, "DIVIDE", r_jitter, P.VISIBLE))
     r_target_perp = _gn_math(tree, "DIVIDE", r_target_pic, scale_p)
     p_pushed = _gn_vec(tree, "ADD", _gn_vec(tree, "SCALE", W, depth_w), _gn_vec(tree, "SCALE", dir_perp, r_target_perp))
 
@@ -513,13 +543,6 @@ def _build_spiral_points(tree, count, angle_sock, r_min, r_max, power_r, swirl_t
         pos_vec = sw_pos.outputs["Output"]
         tan_vec = arm_tan3
 
-    pos_vec = _gn_push_off_disc(tree, pos_vec, cam_basis, r_clear_b=0.98, spread_b=0.24,
-                                idx_sock=idx, user_seed_sock=user_seed_sock, seed_salt=seed_base + 4100)
-
-    set_pos = tree.nodes.new("GeometryNodeSetPosition")
-    tree.links.new(pts.outputs["Points"], set_pos.inputs["Geometry"])
-    tree.links.new(pos_vec, set_pos.inputs["Position"])
-
     align_rot = tree.nodes.new("FunctionNodeAlignEulerToVector")
     align_rot.axis = "Z"
     tree.links.new(tan_vec, align_rot.inputs["Vector"])
@@ -570,6 +593,13 @@ def _build_spiral_points(tree, count, angle_sock, r_min, r_max, power_r, swirl_t
     tree.links.new(_gn_math(tree, "MULTIPLY", _gn_math(tree, "MULTIPLY", s_base, aspect_y), ay_jit), sc_comb.inputs["Y"])
     tree.links.new(_gn_math(tree, "MULTIPLY", _gn_math(tree, "MULTIPLY", s_base, stretch_base), az_jit), sc_comb.inputs["Z"])
 
+    piece_radius = _gn_instance_radius(tree, sc_comb.outputs["Vector"], 1.75 if stretch_var else 1.0)
+    pos_vec = _gn_push_off_disc(tree, pos_vec, cam_basis, r_clear_b=1.02, spread_b=0.24,
+                                piece_radius=piece_radius, idx_sock=idx, user_seed_sock=user_seed_sock,
+                                seed_salt=seed_base + 4100)
+    set_pos = tree.nodes.new("GeometryNodeSetPosition")
+    tree.links.new(pts.outputs["Points"], set_pos.inputs["Geometry"])
+    tree.links.new(pos_vec, set_pos.inputs["Position"])
     return set_pos.outputs["Geometry"], rot_out, sc_comb.outputs["Vector"]
 
 
@@ -611,7 +641,7 @@ def shared_sparkles_material():
 
 def shared_sparkles_gn(animated=False, layout_mode="AROUND"):
     ltag = "相机" if layout_mode == "CAMERA" else "环绕"
-    label = f"黑洞 · 闪光微尘 · {'动画' if animated else '静态'}·{ltag} 0.8.0"
+    label = f"黑洞 · 闪光微尘 · {'动画' if animated else '静态'}·{ltag} 0.8.5"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -626,13 +656,14 @@ def shared_sparkles_gn(animated=False, layout_mode="AROUND"):
     seed_sock = tree.interface.new_socket(name="随机种子", in_out="INPUT", socket_type="NodeSocketInt")
     seed_sock.default_value = P.DEFAULT_PARTICLE_SEED
     tree.interface.new_socket(name="参考相机", in_out="INPUT", socket_type="NodeSocketObject")
+    tree.interface.new_socket(name="正交相机", in_out="INPUT", socket_type="NodeSocketBool")
     tree.interface.new_socket(name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
 
     gin = tree.nodes.new("NodeGroupInput")
     gout = tree.nodes.new("NodeGroupOutput")
     t_eff = _gn_effective_time(tree, animated, gin.outputs["粒子时间"])
     cnt_sp = _gn_vp_count(tree, 190.0, 0.29, gin.outputs["视口预览"])
-    cam_basis = _gn_camera_basis(tree, gin.outputs["参考相机"])
+    cam_basis = _gn_camera_basis(tree, gin.outputs["参考相机"], gin.outputs["正交相机"])
 
     pts, rot, scale = _build_spiral_points(
         tree, count=cnt_sp, angle_sock=gin.outputs["光环角度"],
@@ -756,7 +787,7 @@ def _rock_chunk_proto(tree):
 
 def shared_debris_gn(animated=False, layout_mode="AROUND"):
     ltag = "相机" if layout_mode == "CAMERA" else "环绕"
-    label = f"黑洞 · 碎石 · {'动画' if animated else '静态'}·{ltag} 0.8.0"
+    label = f"黑洞 · 碎石 · {'动画' if animated else '静态'}·{ltag} 0.8.5"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -773,6 +804,7 @@ def shared_debris_gn(animated=False, layout_mode="AROUND"):
     seed_sock = tree.interface.new_socket(name="随机种子", in_out="INPUT", socket_type="NodeSocketInt")
     seed_sock.default_value = P.DEFAULT_PARTICLE_SEED
     tree.interface.new_socket(name="参考相机", in_out="INPUT", socket_type="NodeSocketObject")
+    tree.interface.new_socket(name="正交相机", in_out="INPUT", socket_type="NodeSocketBool")
     tree.interface.new_socket(name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
 
     gin = tree.nodes.new("NodeGroupInput")
@@ -782,7 +814,7 @@ def shared_debris_gn(animated=False, layout_mode="AROUND"):
     cnt_a = _gn_vp_count(tree, 54.0, 0.33, gin.outputs["视口预览"])
     cnt_s = _gn_vp_count(tree, 10.0, 0.40, gin.outputs["视口预览"])
     cnt_d = _gn_vp_count(tree, 130.0, 0.25, gin.outputs["视口预览"])
-    cam_basis = _gn_camera_basis(tree, gin.outputs["参考相机"])
+    cam_basis = _gn_camera_basis(tree, gin.outputs["参考相机"], gin.outputs["正交相机"])
 
     rock_mesh = _rock_chunk_proto(tree)
 
@@ -836,13 +868,6 @@ def shared_debris_gn(animated=False, layout_mode="AROUND"):
         tree.links.new(_gn_math(tree, "MULTIPLY", _gn_math(tree, "MULTIPLY", rad_s, sin_el_s), cos_s), p_s.inputs["Z"])
         pos_s_vec = p_s.outputs["Vector"]
 
-    pos_s_vec = _gn_push_off_disc(tree, pos_s_vec, cam_basis, r_clear_b=1.02, spread_b=0.22,
-                                  idx_sock=idx_s, user_seed_sock=useed, seed_salt=4860)
-
-    set_s = tree.nodes.new("GeometryNodeSetPosition")
-    tree.links.new(pts_s.outputs["Points"], set_s.inputs["Geometry"])
-    tree.links.new(pos_s_vec, set_s.inputs["Position"])
-
     rot_s_e = tree.nodes.new("ShaderNodeCombineXYZ")
     tree.links.new(_gn_rand(tree, 0.0, 2.0 * math.pi, 864, idx_s, useed), rot_s_e.inputs["X"])
     tree.links.new(_gn_rand(tree, 0.0, 2.0 * math.pi, 865, idx_s, useed), rot_s_e.inputs["Y"])
@@ -854,6 +879,13 @@ def shared_debris_gn(animated=False, layout_mode="AROUND"):
     tree.links.new(_gn_math(tree, "MULTIPLY", sz_s, _gn_rand(tree, 0.50, 1.48, 867, idx_s, useed)), sc_s.inputs["X"])
     tree.links.new(_gn_math(tree, "MULTIPLY", sz_s, _gn_rand(tree, 0.45, 1.38, 868, idx_s, useed)), sc_s.inputs["Y"])
     tree.links.new(_gn_math(tree, "MULTIPLY", sz_s, _gn_rand(tree, 0.65, 1.95, 869, idx_s, useed)), sc_s.inputs["Z"])
+
+    slab_radius = _gn_instance_radius(tree, sc_s.outputs["Vector"], 1.75)
+    pos_s_vec = _gn_push_off_disc(tree, pos_s_vec, cam_basis, r_clear_b=1.05, spread_b=0.22,
+                                 piece_radius=slab_radius, idx_sock=idx_s, user_seed_sock=useed, seed_salt=4860)
+    set_s = tree.nodes.new("GeometryNodeSetPosition")
+    tree.links.new(pts_s.outputs["Points"], set_s.inputs["Geometry"])
+    tree.links.new(pos_s_vec, set_s.inputs["Position"])
 
     inst_s = tree.nodes.new("GeometryNodeInstanceOnPoints")
     tree.links.new(set_s.outputs["Geometry"], inst_s.inputs["Points"])
@@ -984,13 +1016,75 @@ def _sync_gn_int(child, sock_name, val):
 
 def _sync_gn_camera(child, cam_obj):
     changed = False
+    ortho = bool(cam_obj and cam_obj.type == "CAMERA" and cam_obj.data.type == "ORTHO")
     for mod in child.modifiers:
         if mod.type == "NODES" and mod.node_group:
             sid = _gn_socket_id(mod, "参考相机")
             if sid is not None and mod.get(sid) != cam_obj:
                 mod[sid] = cam_obj
                 changed = True
+            ortho_id = _gn_socket_id(mod, "正交相机")
+            if ortho_id and bool(mod.get(ortho_id)) != ortho:
+                mod[ortho_id] = ortho
+                changed = True
     return changed
+
+
+def _shared_copy_clearance_gn(role):
+    """Reuse the source helper's instances and move only those crossing the copy's core."""
+    label = f"黑洞 · 共用粒子避让 · {role} 0.8.5"
+    tree = bpy.data.node_groups.get(label)
+    if tree is not None:
+        return tree
+    tree = bpy.data.node_groups.new(label, "GeometryNodeTree")
+    tree.interface.new_socket(name="Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    tree.interface.new_socket(name="原粒子", in_out="INPUT", socket_type="NodeSocketObject")
+    tree.interface.new_socket(name="参考相机", in_out="INPUT", socket_type="NodeSocketObject")
+    tree.interface.new_socket(name="正交相机", in_out="INPUT", socket_type="NodeSocketBool")
+    tree.interface.new_socket(name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    inputs = tree.nodes.new("NodeGroupInput").outputs
+    output = tree.nodes.new("NodeGroupOutput").inputs
+    source = tree.nodes.new("GeometryNodeObjectInfo")
+    source.transform_space = "ORIGINAL"
+    tree.links.new(inputs["原粒子"], source.inputs["Object"])
+    camera = _gn_camera_basis(tree, inputs["参考相机"], inputs["正交相机"])
+    position = tree.nodes.new("GeometryNodeInputPosition").outputs["Position"]
+    index = tree.nodes.new("GeometryNodeInputIndex").outputs["Index"]
+    scale = tree.nodes.new("GeometryNodeInputInstanceScale").outputs["Scale"]
+    clearance = {"sparkles": 1.02, "debris": 1.05, "escape": 1.18}[role]
+    radius = _gn_instance_radius(tree, scale, 1.75 if role == "debris" else 1.0)
+    safe = _gn_push_off_disc(tree, position, camera, clearance, 0.22, index, None,
+                            piece_radius=radius)
+    translate = tree.nodes.new("GeometryNodeTranslateInstances")
+    translate.inputs["Local Space"].default_value = False
+    tree.links.new(source.outputs["Geometry"], translate.inputs["Instances"])
+    tree.links.new(_gn_vec(tree, "SUBTRACT", safe, position), translate.inputs["Translation"])
+    tree.links.new(translate.outputs["Instances"], output["Geometry"])
+    return tree
+
+
+def sync_shared_copy_particles(child, original, sphere, scene, skip_preview_fx):
+    role = child[P.ROLE]
+    enabled = {"sparkles": sphere.bh_sparkles, "debris": sphere.bh_debris,
+               "escape": sphere.bh_escape_particles}[role]
+    hidden = not enabled or (sphere.bh_viewport_preview and skip_preview_fx)
+    dirty = _set_fx_enabled(child, enabled, hide_viewport_override=hidden)
+    if enabled:
+        dirty |= _swap_gn_group(child, _shared_copy_clearance_gn(role), sphere)
+        dirty |= _sync_gn_camera(child, scene.camera)
+        dirty |= _set_gn_object(child, "原粒子", original)
+    for key in (P.SCHEME_ATTR, P.MAIN_COL_ATTR, P.GLOW_COL_ATTR, P.INNER_COL_ATTR):
+        value = original.get(key)
+        current = child.get(key)
+        if hasattr(value, "to_list"):
+            value = value.to_list()
+        if hasattr(current, "to_list"):
+            current = current.to_list()
+        if value is not None and current != value:
+            child[key] = value
+            dirty = True
+    if dirty:
+        child.update_tag()
 
 
 def sync_scene_camera_for_hole(sphere, scene=None):
@@ -1024,7 +1118,8 @@ def _set_fx_enabled(child, enabled, hide_viewport_override=None):
     return changed
 
 
-def sync_fx_children(sphere, force_full=False, scene=None, children_override=None, seed_offset=0):
+def sync_fx_children(sphere, force_full=False, scene=None, children_override=None, seed_offset=0,
+                     skip_preview_fx=False):
     """Sync visibility, colours, static/animated + layout GN swap, 视口预览, 随机种子, and camera."""
     gc = (*effective_glow_color(sphere), 1.0)
     mc = (*effective_main_color(sphere), 1.0)
@@ -1044,6 +1139,7 @@ def sync_fx_children(sphere, force_full=False, scene=None, children_override=Non
     var_c = P.variation_params(var_seed)["var_c"]
     vp_preview = (not force_full) and bool(getattr(sphere, "bh_viewport_preview", False))
     vp_val = 1.0 if vp_preview else 0.0
+    suppress_particles = vp_preview and skip_preview_fx
     sc = scene or getattr(bpy.context, "scene", None)
     cam = sc.camera if sc else None
 
@@ -1065,7 +1161,7 @@ def sync_fx_children(sphere, force_full=False, scene=None, children_override=Non
             if dirty:
                 child.update_tag()
         elif role == "sparkles":
-            dirty = _set_fx_enabled(child, spark_on)
+            dirty = _set_fx_enabled(child, spark_on, hide_viewport_override=not spark_on or suppress_particles)
             if spark_on:
                 dirty |= _swap_gn_group(child, shared_sparkles_gn(animated=p_anim, layout_mode=p_layout), sphere)
                 dirty |= _sync_gn_float(child, "粒子时间", p_time)
@@ -1081,7 +1177,7 @@ def sync_fx_children(sphere, force_full=False, scene=None, children_override=Non
             if dirty:
                 child.update_tag()
         elif role == "debris":
-            dirty = _set_fx_enabled(child, debris_on)
+            dirty = _set_fx_enabled(child, debris_on, hide_viewport_override=not debris_on or suppress_particles)
             if debris_on:
                 dirty |= _swap_gn_group(child, shared_debris_gn(animated=p_anim, layout_mode=p_layout), sphere)
                 dirty |= _sync_gn_float(child, "粒子时间", p_time)
@@ -1091,7 +1187,7 @@ def sync_fx_children(sphere, force_full=False, scene=None, children_override=Non
             if dirty:
                 child.update_tag()
         elif role == "escape":
-            dirty = _set_fx_enabled(child, escape_on)
+            dirty = _set_fx_enabled(child, escape_on, hide_viewport_override=not escape_on or suppress_particles)
             if escape_on:
                 dirty |= _swap_gn_group(child, shared_escape_gn(animated=p_anim, layout_mode=p_layout), sphere)
                 dirty |= _sync_gn_float(child, "粒子时间", p_time)
@@ -1313,19 +1409,19 @@ def _build_escape_cloud(tree, count_sock, r_min, r_max, power_r, seed_base,
         tree.links.new(_gn_math(tree, "MULTIPLY", _gn_math(tree, "MULTIPLY", r, sin_el), cos_t), p_comb.inputs["Z"])
         pos_vec = p_comb.outputs["Vector"]
 
-    pos_vec = _gn_push_off_disc(tree, pos_vec, cam_basis, r_clear_b=r_clear_b, spread_b=spread_b,
-                                idx_sock=idx, user_seed_sock=user_seed_sock, seed_salt=seed_base + 5100)
-
-    set_p = tree.nodes.new("GeometryNodeSetPosition")
-    tree.links.new(pts.outputs["Points"], set_p.inputs["Geometry"])
-    tree.links.new(pos_vec, set_p.inputs["Position"])
-
     # Wider heavy-tailed size spread (few larger pieces, many small!)
     s_u = _gn_math(tree, "POWER", _gn_rand(tree, 0.0, 1.0, seed_base + 4, idx, user_seed_sock), size_pow)
     dist_shrink = _gn_math(tree, "SUBTRACT", 1.0, _gn_math(tree, "MULTIPLY", 0.48, u))
     s_b = _gn_math(tree, "MULTIPLY", _gn_math(tree, "MULTIPLY", dist_shrink, life_env),
                    _gn_math(tree, "ADD", size_far, _gn_math(tree, "MULTIPLY", size_near - size_far, s_u)))
     s_rad = _gn_math(tree, "DIVIDE", s_b, P.VISIBLE)
+    pos_vec = _gn_push_off_disc(tree, pos_vec, cam_basis, r_clear_b=r_clear_b, spread_b=spread_b,
+                                idx_sock=idx, user_seed_sock=user_seed_sock,
+                                seed_salt=seed_base + 5100, piece_radius=s_rad)
+    set_p = tree.nodes.new("GeometryNodeSetPosition")
+    tree.links.new(pts.outputs["Points"], set_p.inputs["Geometry"])
+    tree.links.new(pos_vec, set_p.inputs["Position"])
+
     sc_comb = tree.nodes.new("ShaderNodeCombineXYZ")
     tree.links.new(s_rad, sc_comb.inputs["X"])
     tree.links.new(s_rad, sc_comb.inputs["Y"])
@@ -1336,7 +1432,7 @@ def _build_escape_cloud(tree, count_sock, r_min, r_max, power_r, seed_base,
 
 def shared_escape_gn(animated=False, layout_mode="AROUND"):
     ltag = "相机" if layout_mode == "CAMERA" else "环绕"
-    label = f"黑洞 · 逸散粒子 · {'动画' if animated else '静态'}·{ltag} 0.8.0"
+    label = f"黑洞 · 逸散粒子 · {'动画' if animated else '静态'}·{ltag} 0.8.5"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -1351,6 +1447,7 @@ def shared_escape_gn(animated=False, layout_mode="AROUND"):
     seed_sock = tree.interface.new_socket(name="随机种子", in_out="INPUT", socket_type="NodeSocketInt")
     seed_sock.default_value = P.DEFAULT_PARTICLE_SEED
     tree.interface.new_socket(name="参考相机", in_out="INPUT", socket_type="NodeSocketObject")
+    tree.interface.new_socket(name="正交相机", in_out="INPUT", socket_type="NodeSocketBool")
     tree.interface.new_socket(name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
 
     gin = tree.nodes.new("NodeGroupInput")
@@ -1358,7 +1455,7 @@ def shared_escape_gn(animated=False, layout_mode="AROUND"):
     amt = _gn_math(tree, "MAXIMUM", gin.outputs["数量"], 0.05)
     t_eff = _gn_effective_time(tree, animated, gin.outputs["粒子时间"])
     useed = gin.outputs["随机种子"]
-    cam_basis = _gn_camera_basis(tree, gin.outputs["参考相机"])
+    cam_basis = _gn_camera_basis(tree, gin.outputs["参考相机"], gin.outputs["正交相机"])
 
     base_ico = tree.nodes.new("GeometryNodeMeshIcoSphere")
     base_ico.inputs["Radius"].default_value = 1.0

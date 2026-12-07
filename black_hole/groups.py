@@ -30,30 +30,36 @@ def is_array_or_mirror(obj):
     return is_array_ctrl(obj) or is_mirror_ctrl(obj)
 
 
-def get_source_sphere(ctrl_obj):
+SOURCE_ID = "bh_source_id"
+MEMBER_IDS = "bh_merge_member_ids"
+COPY_CORE = "copy_core"
+PREVIEW_PARTICLE_LIMIT = 1
+
+
+def get_source_sphere(ctrl_obj, scene=None):
     if not ctrl_obj:
         return None
-    name = ctrl_obj.get(P.ARRAY_SOURCE_TAG)
-    if not name:
-        return None
-    ob = bpy.data.objects.get(name)
+    objects = scene.objects if scene else bpy.data.objects
+    key = ctrl_obj.get(SOURCE_ID)
+    name = ctrl_obj.get(P.ARRAY_SOURCE_TAG, "")
+    ob = objects.get(name)
+    if key and (ob is None or ob.get(COL.OWNER_ID) != key):
+        ob = next((candidate for candidate in objects if candidate.get(COL.OWNER_ID) == key), None)
     return ob if (ob and ob.get(P.VERSION_TAG) and not ob.get(P.OUTLINE_TAG)) else None
 
 
-def get_merge_members(group_obj):
+def get_merge_members(group_obj, scene=None):
     """Return list of live member objects (black hole spheres or array copy empties)."""
     if not is_merge_group(group_obj):
         return []
-    try:
-        names = json.loads(group_obj.get(P.MERGE_MEMBERS_TAG, "[]"))
-    except Exception:
-        return []
-    out = []
-    for n in names:
-        ob = bpy.data.objects.get(n)
-        if ob is not None:
-            out.append(ob)
-    return out
+    objects = scene.objects if scene else bpy.data.objects
+    keys = group_obj.get(MEMBER_IDS)
+    if keys:
+        by_id = {obj.get(COL.OWNER_ID): obj for obj in objects if obj.get(COL.OWNER_ID)}
+        return [by_id[key] for key in json.loads(keys) if key in by_id]
+    return [obj for name in json.loads(group_obj.get(P.MERGE_MEMBERS_TAG, "[]"))
+            if (obj := objects.get(name)) is not None and
+            (obj.get(P.VERSION_TAG) or obj.get(P.ARRAY_COPY_TAG) is not None)]
 
 
 # ---------------------------------------------------------------------------
@@ -146,11 +152,8 @@ def build_merge_sdf_gn(group_name, member_objs, scale_source_obj=None, is_halo=F
     Updates live in C++ whenever any member moves, changes 直径, or changes 融合程度."""
     suffix = "外壳几何" if is_halo else "融合几何"
     ng_name = f"黑洞 · {suffix} · {group_name}"
-    old = bpy.data.node_groups.get(ng_name)
-    if old and old.type == "GEOMETRY":
-        bpy.data.node_groups.remove(old, do_unlink=True)
-
     tree = bpy.data.node_groups.new(ng_name, "GeometryNodeTree")
+    tree[COL.SUPPORT_ID] = True
     tree.interface.new_socket(name="Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
     s_blend = tree.interface.new_socket(name="融合程度", in_out="INPUT", socket_type="NodeSocketFloat")
     s_blend.default_value = 0.45
@@ -314,6 +317,11 @@ def _set_member_cores_hidden(members, hidden):
         if mob is None or mob.name in seen:
             continue
         seen.add(mob.name)
+        if mob.get(P.ARRAY_COPY_TAG) is not None:
+            for child in mob.children:
+                if child.get(P.ROLE) == COPY_CORE:
+                    FX._set_fx_enabled(child, not hidden)
+            continue
         if not (mob.get(P.VERSION_TAG) and not mob.get(P.OUTLINE_TAG)):
             continue
         if mob.hide_viewport != hidden:
@@ -322,10 +330,9 @@ def _set_member_cores_hidden(members, hidden):
             mob.hide_render = hidden
         for ch in mob.children:
             if ch.get(P.ROLE) == "lens":
-                if hidden:
-                    ch.hide_viewport = True
-                else:
-                    ch.hide_viewport = (float(mob.get(P.GRAVITY, P.DEFAULT_GRAVITY)) <= 0.0)
+                hide_lens = hidden or float(mob.get(P.GRAVITY, P.DEFAULT_GRAVITY)) <= 0.0
+                if ch.hide_viewport != hide_lens:
+                    ch.hide_viewport = hide_lens
 
 
 def _merge_member_stats(members, scale_src=None):
@@ -377,6 +384,7 @@ def create_merge_group(context, members, sync_outline_fn):
     grp_obj[P.MERGE_MEMBERS_TAG] = json.dumps([m.name for m in members])
     if scale_src is not None:
         grp_obj[P.ARRAY_SOURCE_TAG] = scale_src.name
+        grp_obj[SOURCE_ID] = COL.identity(scale_src)
     grp_obj[P.OUTLINE_TAG] = True
     grp_obj[P.COLLECTION_NAME_TAG] = child_col.name
     grp_obj[P.OUTLINE_SIZE_ATTR] = float(r_avg)
@@ -435,6 +443,8 @@ def create_merge_group(context, members, sync_outline_fn):
     halo_ng = build_merge_sdf_gn(grp_name, members, scale_source_obj=scale_src, is_halo=True)
     FX.create_outline_halo(context, grp_obj, collection=child_col, node_group_override=halo_ng)
 
+    COL.mark_helpers(child_col, grp_obj, grp_obj.children)
+    _remember_merge_members(grp_obj, child_col, members)
     sync_merge_group(grp_obj, sync_outline_fn)
     return grp_obj
 
@@ -477,22 +487,41 @@ def sync_merge_group(group_obj, sync_outline_fn):
     group_obj.update_tag()
 
 
+def _remember_merge_members(group, col, members):
+    ids = json.dumps([COL.identity(member) for member in members])
+    if group.get(MEMBER_IDS) != ids:
+        group[MEMBER_IDS] = ids
+        group[P.MERGE_MEMBERS_TAG] = json.dumps([member.name for member in members])
+    if col.get(P.MERGE_MEMBERS_TAG) != ids:
+        col[P.MERGE_MEMBERS_TAG] = ids
+    mod = next((mod for mod in group.modifiers if mod.type == "NODES" and mod.node_group), None)
+    if mod and col.get("bh_owned_merge_tree") != mod.node_group.name:
+        col["bh_owned_merge_tree"] = mod.node_group.name
+
+
+def restore_deleted_merge(scene, col, member_ids):
+    keys = set(json.loads(member_ids))
+    other_members = {member for group in scene.objects if is_merge_group(group) and group.bh_merge_enabled
+                     and group.get(COL.OWNER_ID) != col.get(COL.OWNER_ID)
+                     for member in get_merge_members(group, scene)}
+    members = [obj for obj in scene.objects if obj.get(COL.OWNER_ID) in keys and obj not in other_members]
+    _set_member_cores_hidden(members, hidden=False)
+
+
 def split_merge_group(scene, group_obj):
-    """Remove the merge group and restore all member spheres cleanly."""
+    """Remove the merge group and restore the remaining members."""
     if not is_merge_group(group_obj):
         return []
-    members = get_merge_members(group_obj)
-    _set_member_cores_hidden(members, hidden=False)
-    gn_trees = [m.node_group for m in group_obj.modifiers if m.type == "NODES" and m.node_group]
-    for ch in list(group_obj.children):
-        for m in ch.modifiers:
-            if m.type == "NODES" and m.node_group and m.node_group not in gn_trees:
-                gn_trees.append(m.node_group)
-        bpy.data.objects.remove(ch, do_unlink=True)
-    bpy.data.objects.remove(group_obj, do_unlink=True)
-    for ng in gn_trees:
-        if ng.users == 0:
-            bpy.data.node_groups.remove(ng, do_unlink=True)
+    members = get_merge_members(group_obj, scene)
+    col = COL.get_owned_collection(scene, group_obj)
+    if col is not None:
+        _remember_merge_members(group_obj, col, members)
+        restore_deleted_merge(scene, col, col[P.MERGE_MEMBERS_TAG])
+        helpers = [child for child in group_obj.children if child.get(P.ROLE)]
+        COL.remove_owned_objects(col, [*helpers, group_obj])
+    else:
+        _set_member_cores_hidden(members, hidden=False)
+        bpy.data.objects.remove(group_obj, do_unlink=True)
     COL.cleanup_empty_collections(scene)
     return members
 
@@ -501,42 +530,20 @@ def split_merge_group(scene, group_obj):
 # 2. Array & Mirror via Collection Instancing + Independent Per-Copy Toggles
 # ---------------------------------------------------------------------------
 
-def _get_or_create_core_only_collection(ctrl_obj, source_sphere):
-    """Return an unlinked internal collection holding ONLY [sphere, lens, light, haze] (no particles!),
-    so 粒子各不同 instances the live core/light/fog without duplicating identical particles."""
-    cname = ctrl_obj.get(P.ARRAY_CORE_COL_TAG)
-    col = bpy.data.collections.get(cname) if cname else None
-    if col is None:
-        col = bpy.data.collections.new(f".bh_core_inst_{ctrl_obj.name}")
-        ctrl_obj[P.ARRAY_CORE_COL_TAG] = col.name
-    col.instance_offset = source_sphere.location.copy()
-
-    want = {source_sphere}
-    for ch in source_sphere.children:
-        if ch.get(P.ROLE) in ("lens", "light", "haze"):
-            want.add(ch)
-    for ob in list(col.objects):
-        if ob not in want:
-            col.objects.unlink(ob)
-    for ob in want:
-        if ob.name not in col.objects:
-            col.objects.link(ob)
-    return col
-
-
-def _cleanup_core_only_collection(ctrl_obj):
-    cname = ctrl_obj.get(P.ARRAY_CORE_COL_TAG)
-    if cname:
-        col = bpy.data.collections.get(cname)
-        if col is not None:
-            bpy.data.collections.remove(col, do_unlink=True)
-        if P.ARRAY_CORE_COL_TAG in ctrl_obj:
-            del ctrl_obj[P.ARRAY_CORE_COL_TAG]
+def _cleanup_core_only_collection(ctrl):
+    """Release a 0.8.4 internal collection after clearing our own instance pointers."""
+    name = ctrl.get(P.ARRAY_CORE_COL_TAG)
+    if name:
+        col = bpy.data.collections.get(name)
+        if col is not None and name.startswith(".bh_core_inst_") and col.users == 0 and all(
+                obj.get(P.VERSION_TAG) or obj.get(P.ROLE) in {"lens", "light", "haze"} for obj in col.objects):
+            bpy.data.collections.remove(col)
+        del ctrl[P.ARRAY_CORE_COL_TAG]
 
 
 def _compute_array_transforms(ctrl_obj, source_sphere):
     """Return list of (world_location, scale_tuple) for copies k = 1 .. N-1 (copy 0 is source_sphere)."""
-    orig_loc = source_sphere.location.copy()
+    orig_loc = source_sphere.matrix_world.translation
     diam = abs(source_sphere.scale.x) * 2.0
     mode = getattr(ctrl_obj, "bh_array_mode", "LINEAR")
     count = max(2, int(getattr(ctrl_obj, "bh_array_count", 4)))
@@ -568,7 +575,7 @@ def _compute_array_transforms(ctrl_obj, source_sphere):
 
 def _compute_mirror_transforms(ctrl_obj, source_sphere, scene):
     """Return list of (world_location, scale_tuple) for all active X/Y/Z mirror combinations."""
-    orig_loc = source_sphere.location.copy()
+    orig_loc = source_sphere.matrix_world.translation
     piv_mode = getattr(ctrl_obj, "bh_mirror_pivot", "ORIGIN")
     piv = scene.cursor.location.copy() if (piv_mode == "CURSOR" and scene) else Vector((0.0, 0.0, 0.0))
     xs = (1.0, -1.0) if getattr(ctrl_obj, "bh_mirror_x", True) else (1.0,)
@@ -589,62 +596,87 @@ def _compute_mirror_transforms(ctrl_obj, source_sphere, scene):
     return out
 
 
-def _sync_source_instance_var_flag(source_sphere, sync_black_hole_fn):
-    """Enable/disable per-instance look variation on source_sphere based on all active array/mirror controllers."""
-    if source_sphere is None:
-        return
-    want = False
-    for ob in bpy.data.objects:
-        if is_array_or_mirror(ob) and ob.get(P.ARRAY_SOURCE_TAG) == source_sphere.name:
-            if bool(getattr(ob, "bh_inst_var_look", False)):
-                want = True
-                break
-    cur = float(source_sphere.get(P.INSTANCE_VAR_ATTR, 0.0)) > 0.5
-    if cur != want:
-        source_sphere[P.INSTANCE_VAR_ATTR] = 1.0 if want else 0.0
-        sync_black_hole_fn(source_sphere)
+_COPY_SHADER_ATTRS = (
+    P.BRIGHT, P.CLEAR, P.GRAVITY, P.RING_ANGLE, P.RING_THICKNESS,
+    P.MAIN_COL_ATTR, P.GLOW_COL_ATTR, P.INNER_COL_ATTR, P.DISTURB_ATTR,
+    P.ARC_GAP_LEN_ATTR, P.ARC_GAP_POS_ATTR, P.RAINBOW_RIM_ATTR,
+    P.VAR_A_ATTR, P.VAR_B_ATTR, P.VAR_C_ATTR, P.VAR_D_ATTR, P.VAR_E_ATTR,
+    P.FILAMENT_ATTR, P.FILAMENT_REACH_ATTR, P.STARFIELD_ATTR,
+    P.SURF_STRENGTH_ATTR, P.SURF_COLOR_ATTR, P.SURF_WIDTH_ATTR,
+    P.SURF_SCALE_ATTR, P.SURF_BUMP_ATTR, P.SURF_INVERT_ATTR,
+)
+_PARTICLE_ROLES = {"sparkles", "debris", "escape"}
+_COPY_HELPER_ROLES = _PARTICLE_ROLES | {"lens", "light", "haze"}
 
 
-def _sync_copy_particles(copy_obj, source_sphere, copy_idx, target_col, enabled, scene=None):
-    """Manage per-copy seeded GN particles when 粒子各不同 is ON (or clean them up when OFF)."""
-    existing = {c.get(P.ROLE): c for c in copy_obj.children if c.get(P.ROLE) in ("sparkles", "debris", "escape")}
-    if not enabled:
-        for c in list(existing.values()):
-            bpy.data.objects.remove(c, do_unlink=True)
-        return
-
-    needed = {
-        "sparkles": bool(getattr(source_sphere, "bh_sparkles", False)),
-        "debris": bool(getattr(source_sphere, "bh_debris", False)),
-        "escape": bool(getattr(source_sphere, "bh_escape_particles", False)),
-    }
-    creators = {
-        "sparkles": FX.create_sparkles,
-        "debris": FX.create_debris,
-        "escape": FX.create_escape_particles,
-    }
-    sx = abs(source_sphere.scale.x)
-    sy = abs(source_sphere.scale.y)
-    sz = abs(source_sphere.scale.z)
-
-    active_children = []
-    for role, on in needed.items():
-        ch = existing.get(role)
-        if not on:
-            if ch is not None:
-                bpy.data.objects.remove(ch, do_unlink=True)
+def _sync_copy(copy, source, col, materials, seed_offset, skip_preview_fx, scene):
+    """Core and prototypes share data; FX modifiers evaluate in each copy's own space."""
+    core = next((obj for obj in copy.children if obj.get(P.ROLE) == COPY_CORE), None)
+    if core is None:
+        core = bpy.data.objects.new(f"{copy.name} · 核", source.data)
+        col.objects.link(core)
+        core.parent = copy
+        core[P.ROLE] = COPY_CORE
+        core.hide_select = True
+        core.visible_diffuse = core.visible_shadow = core.visible_volume_scatter = False
+    if core.data != source.data:
+        core.data = source.data
+    basis = source.matrix_world.copy()
+    basis.translation = (0, 0, 0)
+    if core.matrix_basis != basis:
+        core.matrix_basis = basis
+    attrs_changed = False
+    for key in _COPY_SHADER_ATTRS:
+        value = source.get(key)
+        current = core.get(key)
+        if value is None:
             continue
-        if ch is None:
-            ch = creators[role](bpy.context, source_sphere, collection=target_col)
-            ch.parent = copy_obj
-            ch.name = f"{copy_obj.name} · {role}"
-        ch.location = (0.0, 0.0, 0.0)
-        ch.scale = (sx, sy, sz)
-        active_children.append(ch)
+        if hasattr(value, "to_list"):
+            value = value.to_list()
+        if hasattr(current, "to_list"):
+            current = current.to_list()
+        if current != value:
+            core[key] = value
+            attrs_changed = True
+    if attrs_changed:
+        core.update_tag()
+    for slot, material in zip(core.material_slots, materials):
+        if slot.link != "OBJECT":
+            slot.link = "OBJECT"
+        if slot.material != material:
+            slot.material = material
 
-    if active_children:
-        FX.sync_fx_children(source_sphere, force_full=False, scene=scene,
-                            children_override=active_children, seed_offset=copy_idx * 97 + 13)
+    templates = {obj.get(P.ROLE): obj for obj in source.children if obj.get(P.ROLE) in _COPY_HELPER_ROLES}
+    helpers = {obj.get(P.ROLE): obj for obj in core.children if obj.get(P.ROLE) in _COPY_HELPER_ROLES}
+    for role in helpers.keys() - templates.keys():
+        COL.remove_owned_objects(col, [helpers.pop(role)])
+    for role, template in templates.items():
+        helper = helpers.get(role)
+        if helper is None:
+            helper = helpers[role] = template.copy()
+            col.objects.link(helper)
+            helper.name = f"{copy.name} · {role}"
+            helper.parent = core
+            for mod in helper.modifiers:
+                if mod.type == "NODES" and mod.node_group:
+                    angle = FX._gn_socket_id(mod, "光环角度")
+                    if angle:
+                        mod.driver_remove(f'["{angle}"]')
+        if helper.data != template.data:
+            helper.data = template.data
+        if helper.matrix_basis != template.matrix_basis:
+            helper.matrix_basis = template.matrix_basis
+
+    targets = [obj for role, obj in helpers.items() if role == "haze" or seed_offset]
+    FX.sync_fx_children(source, scene=scene, children_override=targets,
+                        seed_offset=seed_offset, skip_preview_fx=skip_preview_fx)
+    for obj in targets:
+        if FX._sync_gn_float(obj, "光环角度", float(source[P.RING_ANGLE])):
+            obj.update_tag()
+    if not seed_offset:
+        for role in helpers.keys() & _PARTICLE_ROLES:
+            FX.sync_shared_copy_particles(helpers[role], templates[role], source, scene, skip_preview_fx)
+    return [core, *helpers.values()]
 
 
 def create_array_or_mirror(context, source_sphere, kind, sync_black_hole_fn):
@@ -665,7 +697,8 @@ def create_array_or_mirror(context, source_sphere, kind, sync_black_hole_fn):
     else:
         ctrl[P.MIRROR_CTRL_TAG] = True
     ctrl[P.ARRAY_SOURCE_TAG] = source_sphere.name
-    ctrl[P.COLLECTION_NAME_TAG] = col.name
+    ctrl[SOURCE_ID] = COL.identity(source_sphere)
+    COL.bind_owner(col, ctrl)
 
     ctrl.bh_array_mode = "LINEAR"
     ctrl.bh_array_axis = "X"
@@ -677,102 +710,91 @@ def create_array_or_mirror(context, source_sphere, kind, sync_black_hole_fn):
     ctrl.bh_mirror_y = False
     ctrl.bh_mirror_z = False
     ctrl.bh_mirror_pivot = "ORIGIN"
-    ctrl.bh_inst_var_look = False
-    ctrl.bh_inst_var_particles = False
-
-    sync_array_mirror(ctrl, sync_black_hole_fn, scene=scene)
+    ctrl.bh_inst_var_look = True
+    ctrl.bh_inst_var_particles = True
     return ctrl
 
 
-def sync_array_mirror(ctrl_obj, sync_black_hole_fn, scene=None):
-    """Sync all collection instances, transforms, 外观各不同, and 粒子各不同 for an Array/Mirror controller."""
-    if not is_array_or_mirror(ctrl_obj):
-        return
-    sc = scene or getattr(bpy.context, "scene", None)
-    src = get_source_sphere(ctrl_obj)
-    if src is None or sc is None:
-        return
-
-    src_col = COL.get_owned_collection(sc, src)
-    if src_col is None:
-        return
-    # Keep source collection instance_offset anchored to source sphere location!
-    if (Vector(src_col.instance_offset) - src.location).length > 1e-5:
-        src_col.instance_offset = src.location.copy()
-
-    ctrl_col = COL.get_owned_collection(sc, ctrl_obj) or sc.collection
-    if (ctrl_obj.location - src.location).length > 1e-5:
-        ctrl_obj.location = src.location.copy()
-
-    if is_array_ctrl(ctrl_obj):
-        xforms = _compute_array_transforms(ctrl_obj, src)
-    else:
-        xforms = _compute_mirror_transforms(ctrl_obj, src, sc)
-
-    var_particles = bool(getattr(ctrl_obj, "bh_inst_var_particles", False))
-    if var_particles:
-        inst_col = _get_or_create_core_only_collection(ctrl_obj, src)
-    else:
-        inst_col = src_col
-        _cleanup_core_only_collection(ctrl_obj)
-
-    existing_copies = sorted(
-        [c for c in ctrl_obj.children if c.get(P.ARRAY_COPY_TAG) is not None],
-        key=lambda o: int(o.get(P.ARRAY_COPY_TAG, 0)),
-    )
-
-    # Remove excess copies
-    while len(existing_copies) > len(xforms):
-        extra = existing_copies.pop()
-        for pc in list(extra.children):
-            bpy.data.objects.remove(pc, do_unlink=True)
-        bpy.data.objects.remove(extra, do_unlink=True)
-
-    # Create missing copies
-    while len(existing_copies) < len(xforms):
-        k = len(existing_copies) + 1
-        cp = bpy.data.objects.new(f"{ctrl_obj.name} · 副本 {k:02d}", None)
-        cp.empty_display_type = "PLAIN_AXES"
-        cp.empty_display_size = 0.20
-        cp.instance_type = "COLLECTION"
-        cp.instance_collection = inst_col
-        ctrl_col.objects.link(cp)
-        cp.parent = ctrl_obj
-        cp[P.ARRAY_COPY_TAG] = k
-        existing_copies.append(cp)
-
-    # Update transforms, collection target & per-copy particles
-    for idx, (cp, (wloc, scl)) in enumerate(zip(existing_copies, xforms), start=1):
-        cp[P.ARRAY_COPY_TAG] = idx
-        if cp.instance_type != "COLLECTION":
-            cp.instance_type = "COLLECTION"
-        if cp.instance_collection != inst_col:
-            cp.instance_collection = inst_col
-        rel_loc = wloc - ctrl_obj.location
-        if (cp.location - rel_loc).length > 1e-5:
-            cp.location = rel_loc
-        if any(abs(a - b) > 1e-5 for a, b in zip(cp.scale, scl)):
-            cp.scale = scl
-        _sync_copy_particles(cp, src, idx, ctrl_col, var_particles, scene=sc)
-
-    _sync_source_instance_var_flag(src, sync_black_hole_fn)
-    ctrl_obj.update_tag()
+def sync_array_mirror(ctrl, sync_black_hole_fn, scene=None, preview_particle_copies=0):
+    """Update linked objects without exposing arbitrary source collection contents."""
+    if not is_array_or_mirror(ctrl):
+        return 0
+    sc = scene or bpy.context.scene
+    src = get_source_sphere(ctrl, sc)
+    col = COL.get_owned_collection(sc, ctrl)
+    if src is None or col is None or src.type != "MESH" or len(src.material_slots) < 2:
+        return 0
+    for key, value in ((SOURCE_ID, COL.identity(src)), (P.ARRAY_SOURCE_TAG, src.name)):
+        if ctrl.get(key) != value:
+            ctrl[key] = value
+    COL.bind_owner(col, ctrl)
+    if src.get(P.INSTANCE_VAR_ATTR, 0.0):
+        # 0.8.4 enabled variation on the source and every controller together.
+        src[P.INSTANCE_VAR_ATTR] = 0.0
+        sync_black_hole_fn(src)
+    source_location = src.matrix_world.translation
+    if (ctrl.location - source_location).length > 1e-5:
+        ctrl.location = source_location
+    transforms = (_compute_array_transforms(ctrl, src) if is_array_ctrl(ctrl)
+                  else _compute_mirror_transforms(ctrl, src, sc))
+    existing = {int(obj[P.ARRAY_COPY_TAG]): obj for obj in ctrl.children
+                if obj.get(P.ARRAY_COPY_TAG) is not None and col.objects.get(obj.name) == obj}
+    for idx, copy in existing.items():
+        if idx > len(transforms):
+            _remove_copy(col, copy)
+    varied_particles = ctrl.bh_inst_var_particles
+    materials = S.sphere_materials_for_object(src, ctrl.bh_inst_var_look)
+    for idx, (loc, scale) in enumerate(transforms, start=1):
+        copy = existing.get(idx)
+        if copy is None:
+            copy = bpy.data.objects.new(f"{ctrl.name} · 副本 {idx:02d}", None)
+            col.objects.link(copy)
+            copy.parent = ctrl
+            copy.empty_display_size = 0.20
+            copy[P.ARRAY_COPY_TAG] = idx
+        if copy.instance_collection is not None:
+            copy.instance_collection = None
+        if copy.instance_type != "NONE":
+            copy.instance_type = "NONE"
+        local = loc - source_location
+        if (copy.location - local).length > 1e-5:
+            copy.location = local
+        if any(abs(a - b) > 1e-5 for a, b in zip(copy.scale, scale)):
+            copy.scale = scale
+        # Remove particle duplicates created by the old collection-instance path.
+        COL.remove_owned_objects(col, [obj for obj in copy.children if obj.get(P.ROLE) in _PARTICLE_ROLES])
+        helpers = _sync_copy(copy, src, col, materials, idx * 97 + 13 if varied_particles else 0,
+                             idx > preview_particle_copies, sc)
+        COL.mark_helpers(col, ctrl, [copy, *helpers])
+        COL.identity(copy)
+    _cleanup_core_only_collection(ctrl)
+    return min(preview_particle_copies, len(transforms))
 
 
-def remove_array_mirror(scene, ctrl_obj, sync_black_hole_fn):
-    """Remove an Array or Mirror controller and all its copies, leaving the original black hole untouched."""
-    if not is_array_or_mirror(ctrl_obj):
+def _remove_copy(col, copy):
+    cores = [obj for obj in copy.children if obj.get(P.ROLE) == COPY_CORE]
+    helpers = [obj for core in cores for obj in core.children if obj.get(P.ROLE) in _COPY_HELPER_ROLES]
+    helpers.extend(obj for obj in copy.children if obj.get(P.ROLE) in _PARTICLE_ROLES)
+    COL.remove_owned_objects(col, [*helpers, *cores, copy])
+
+
+def remove_array_mirror(scene, ctrl, sync_black_hole_fn):
+    """Drop only the controller's owned objects and clear legacy instancing links."""
+    if not is_array_or_mirror(ctrl):
         return None
-    src = get_source_sphere(ctrl_obj)
-    for cp in list(ctrl_obj.children):
-        for pc in list(cp.children):
-            bpy.data.objects.remove(pc, do_unlink=True)
-        bpy.data.objects.remove(cp, do_unlink=True)
-    _cleanup_core_only_collection(ctrl_obj)
-    bpy.data.objects.remove(ctrl_obj, do_unlink=True)
-    if src is not None:
-        _sync_source_instance_var_flag(src, sync_black_hole_fn)
+    src = get_source_sphere(ctrl, scene)
+    col = COL.get_owned_collection(scene, ctrl)
+    if col is not None:
+        for copy in list(ctrl.children):
+            if copy.get(P.ARRAY_COPY_TAG) is not None:
+                _remove_copy(col, copy)
+        COL.remove_owned_objects(col, [obj for obj in col.objects if obj.get(P.ROLE) == COPY_CORE])
+    _cleanup_core_only_collection(ctrl)
+    bpy.data.objects.remove(ctrl, do_unlink=True)
     COL.cleanup_empty_collections(scene)
+    if src is not None and src.get(P.INSTANCE_VAR_ATTR, 0.0):
+        src[P.INSTANCE_VAR_ATTR] = 0.0
+        sync_black_hole_fn(src)
     return src
 
 
@@ -780,7 +802,7 @@ def realize_array_mirror(context, ctrl_obj, add_sphere_clone_fn, sync_black_hole
     """Turn every copy of an Array/Mirror into a real editable black hole in its own child collection,
     then remove the array/mirror controller."""
     scene = context.scene
-    src = get_source_sphere(ctrl_obj)
+    src = get_source_sphere(ctrl_obj, scene)
     if src is None:
         return []
     var_look = bool(getattr(ctrl_obj, "bh_inst_var_look", False))
@@ -803,25 +825,72 @@ def realize_array_mirror(context, ctrl_obj, add_sphere_clone_fn, sync_black_hole
     return realized
 
 
-def reconcile_live_groups(scene, sync_black_hole_fn, sync_outline_fn):
-    """Lightweight depsgraph sync: keeps array/mirror instance_offsets & per-copy particles
-    and merge group live bounds synchronized when source/member black holes are moved or edited."""
-    if scene is None:
-        return
-    for ob in list(scene.objects):
-        if is_array_or_mirror(ob):
-            sync_array_mirror(ob, sync_black_hole_fn, scene=scene)
-        elif is_merge_group(ob):
-            members = get_merge_members(ob)
-            scale_src = get_source_sphere(ob)
-            r_avg, ctr = _merge_member_stats(members, scale_src=scale_src)
-            changed = False
-            if abs(float(ob.get(P.OUTLINE_SIZE_ATTR, 0.0)) - r_avg) > 1e-4:
-                ob[P.OUTLINE_SIZE_ATTR] = float(r_avg)
-                changed = True
-            cur_c = ob.get(P.OUTLINE_CENTER_ATTR)
-            if cur_c is None or any(abs(float(a) - float(b)) > 1e-4 for a, b in zip(cur_c, ctr)):
-                ob[P.OUTLINE_CENTER_ATTR] = ctr
-                changed = True
-            if changed:
-                FX.sync_outline_halo(ob, gravity_on=False)
+def reconcile_live_groups(scene, sync_black_hole_fn, sync_outline_fn, repair_source_fn, preview_slots):
+    """Reconcile live IDs after Blender finishes an object/collection update."""
+    for ctrl in [obj for obj in scene.objects if is_array_or_mirror(obj)]:
+        if scene.objects.get(ctrl.name) != ctrl:
+            continue
+        source = get_source_sphere(ctrl, scene)
+        col = COL.get_owned_collection(scene, source) if source else None
+        if source is None or source.data is None or not source.data.polygons or col is None:
+            remove_array_mirror(scene, ctrl, sync_black_hole_fn)
+            continue
+        if not _COPY_HELPER_ROLES.issubset({child.get(P.ROLE) for child in source.children}):
+            repair_source_fn(scene, source, col)
+        used = sync_array_mirror(ctrl, sync_black_hole_fn, scene=scene, preview_particle_copies=preview_slots)
+        if source.bh_viewport_preview and has_particles(source):
+            preview_slots -= used
+
+    for group in [obj for obj in scene.objects if is_merge_group(obj)]:
+        col = COL.get_owned_collection(scene, group)
+        if col is None:
+            continue
+        members = get_merge_members(group, scene)
+        if len(members) < 2:
+            split_merge_group(scene, group)
+            continue
+        ids = json.loads(group.get(MEMBER_IDS, "[]"))
+        prior_count = len(ids) or len(json.loads(group.get(P.MERGE_MEMBERS_TAG, "[]")))
+        scale_source = get_source_sphere(group, scene)
+        if scale_source is None and group.get(SOURCE_ID):
+            split_merge_group(scene, group)
+            continue
+        if scale_source is not None and not group.get(SOURCE_ID):
+            group[SOURCE_ID] = COL.identity(scale_source)
+        halo = next((child for child in group.children if child.get(P.ROLE) == "outline_halo"), None)
+        core_mod = next((mod for mod in group.modifiers if mod.type == "NODES"), None)
+        if core_mod is None or core_mod.node_group is None or len(members) != prior_count or halo is None:
+            old_groups = []
+            if core_mod is None:
+                core_mod = group.modifiers.new("黑洞融合", "NODES")
+            if core_mod.node_group:
+                old_groups.append(core_mod.node_group)
+            core_mod.node_group = build_merge_sdf_gn(group.name, members, scale_source)
+            halo_tree = build_merge_sdf_gn(group.name, members, scale_source, is_halo=True)
+            if halo is None:
+                halo = FX.create_outline_halo(bpy.context, group, collection=col, node_group_override=halo_tree)
+            else:
+                halo_mod = next((mod for mod in halo.modifiers if mod.type == "NODES"), None)
+                if halo_mod is None:
+                    halo_mod = halo.modifiers.new("黑洞外壳", "NODES")
+                elif halo_mod.node_group:
+                    old_groups.append(halo_mod.node_group)
+                halo_mod.node_group = halo_tree
+            for old in old_groups:
+                if old.users == 0:
+                    bpy.data.node_groups.remove(old)
+            COL.mark_helpers(col, group, [halo])
+            sync_merge_group(group, sync_outline_fn)
+        _remember_merge_members(group, col, members)
+        radius, center = _merge_member_stats(members, scale_src=scale_source)
+        old_center = group.get(P.OUTLINE_CENTER_ATTR)
+        if (abs(group.get(P.OUTLINE_SIZE_ATTR, 0.0) - radius) > 1e-4 or old_center is None or
+                any(abs(a - b) > 1e-4 for a, b in zip(old_center, center))):
+            group[P.OUTLINE_SIZE_ATTR] = radius
+            group[P.OUTLINE_CENTER_ATTR] = center
+            FX.sync_outline_halo(group, gravity_on=False)
+        _set_member_cores_hidden(members, group.bh_merge_enabled)
+
+
+def has_particles(obj):
+    return obj.bh_sparkles or obj.bh_debris or obj.bh_escape_particles

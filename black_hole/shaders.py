@@ -705,7 +705,8 @@ def filament_and_starfield_emission(g, style_id, ctx, root, reach,
     facing_in = g.clamp01(m("ADD", 0.5, m("MULTIPLY", 0.5, cos_in)))
     inflow_wide = facing_in
     inflow_hot = m("MULTIPLY", facing_in, facing_in)
-    dir_weight = m("ADD", 0.68, m("MULTIPLY", facing_in, 0.36))
+    dir_weight = (m("ADD", 0.46, m("MULTIPLY", facing_in, 0.79)) if ctx.get("instance_var")
+                  else m("ADD", 0.68, m("MULTIPLY", facing_in, 0.36)))
 
     reach_mul = g.node("ShaderNodeClamp", "光丝范围限幅", [
         (0, ctx["filament_reach"] if filament_on else 1.0), (1, 0.5), (2, 2.0),
@@ -749,7 +750,8 @@ def filament_and_starfield_emission(g, style_id, ctx, root, reach,
     fringe_start = root + fringe_off
 
     # Mild full-circle width modulation [0.92 .. 1.08] -> halo wraps evenly all 360° around the circle!
-    flare = m("ADD", 0.92, m("MULTIPLY", facing_in, 0.16))
+    flare = (m("ADD", 0.78, m("MULTIPLY", facing_in, 0.48)) if ctx.get("instance_var")
+             else m("ADD", 0.92, m("MULTIPLY", facing_in, 0.16)))
     r_band = m("DIVIDE", m("SUBTRACT", b, band_start), m("MULTIPLY", band_span, flare))
     r_fringe = m("DIVIDE", m("SUBTRACT", b, fringe_start), m("MULTIPLY", eff_reach, flare))
 
@@ -2089,6 +2091,16 @@ def build_core_shader(g, style_id, scheme_mode="SPECTRAL", shell_role="CARRIER",
     glow_col = g.attribute(P.GLOW_COL_ATTR, "Color") if (is_custom or (not is_carrier and light_on)) else None
     inner_col = g.attribute(P.INNER_COL_ATTR, "Color") if is_custom else None
     thickness = g.attribute(P.RING_THICKNESS)
+    if inst_var_on:
+        thickness = m("MULTIPLY", thickness, m("ADD", 0.70, m("MULTIPLY", iv_d2, 0.64)))
+        if is_custom:
+            palette_range = 0.045 if style_id == "ACCRETION" else 0.13
+            hue = m("ADD", 0.5 - palette_range / 2, m("MULTIPLY", iv_a1, palette_range))
+            def vary_color(color, label):
+                return g.node("ShaderNodeHueSaturation", label, [("Hue", hue), ("Color", color)]).outputs["Color"]
+            main_col = vary_color(main_col, "主色实例色相")
+            glow_col = vary_color(glow_col, "辉光实例色相")
+            inner_col = vary_color(inner_col, "内色实例色相")
     brightness = g.attribute(P.BRIGHT)
 
     # 0.8.0 彩边强度: completely omitted from node tree when rainbow_on is False!
@@ -2107,7 +2119,7 @@ def build_core_shader(g, style_id, scheme_mode="SPECTRAL", shell_role="CARRIER",
         arc_hue_phase=arc_hue_phase, hue_shift_spec=hue_shift_spec, p1=p1, p2=p2, p3=p3, p4=p4,
         var_c=var_c_v, lobe_ph=lobe_ph, spread_mul=spread_mul, bright_mul=bright_mul,
         rim_ph2=rim_ph2, extra_phase=extra_phase,
-        rainbow_on=eff_rb_layer, rainbow_str=rb_str, u_rb=u_rb,
+        rainbow_on=eff_rb_layer, rainbow_str=rb_str, u_rb=u_rb, instance_var=inst_var_on,
     )
     if filament_on and is_carrier:
         ctx["filament_strength"] = g.attribute(P.FILAMENT_ATTR)
@@ -2459,7 +2471,7 @@ def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_
         "G1" if gravity_on else "G0",
         "L1" if eff_light else "L0",
         "R1" if eff_rb else "R0",
-        "IV1" if eff_iv else "IV0",
+        "IV085" if eff_iv else "IV0",
     ])
     if eff_filament:
         key_str += "|FILAMENT084"
@@ -2530,6 +2542,19 @@ def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_
     out.location.x = 240
     mat.node_tree.links.new(group.outputs[0], out.inputs["Surface"])
     return mat
+
+
+def sphere_materials_for_object(obj, varied=False):
+    surface_image = obj.bh_surface_image if obj.bh_surface_type in ("TEXTURE", "LASER") else None
+    return shared_core_materials(
+        style_id=obj.bh_ring_style, scheme_mode=obj.bh_color_scheme,
+        split_arcs=obj.bh_split_arcs, arc_gap_on=obj.bh_arc_gap_len > 1e-4,
+        crystal=obj.bh_crystal, surf_type=obj.bh_surface_type, surface_image=surface_image,
+        disturb=obj.bh_disturbance, gravity_on=float(obj.get(P.GRAVITY, P.DEFAULT_GRAVITY)) > 1e-6,
+        light_on=bool(obj.get(P.LIGHT, True)), rainbow_on=obj.bh_rainbow_rim > 1e-4,
+        inst_var_on=varied, filament_on=obj.bh_filaments > 0.0,
+        starfield_on=obj.bh_starfield > 0.0, nebula_image=obj.bh_nebula_image,
+    )
 
 
 def shared_core_materials(style_id, scheme_mode="SPECTRAL", split_arcs=False, arc_gap_on=False,
