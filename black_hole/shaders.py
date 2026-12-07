@@ -1,4 +1,4 @@
-"""Cycles ShaderNodeTree builders for 黑洞能源 0.7.9 (feature-pruned 2-slot lean graphs)."""
+"""Cycles ShaderNodeTree builders for 黑洞能源 0.8.0 (feature-pruned 2-slot lean graphs)."""
 import math
 import bpy
 from . import presets as P
@@ -238,11 +238,11 @@ def apply_spectral_hs(g, rgb, hue_shift, sat_scale):
 
 
 def shared_split_arcs_group(scheme_mode="SPECTRAL", gap_on=False):
-    """Lean scheme-specialized ShaderNodeTree for 分色细弧 (0.7.9).
+    """Lean scheme-specialized ShaderNodeTree for 分色细弧 (0.8.0).
     Only builds the active colour scheme (叠色 or 自定义), prunes gap trig when 断口长度 == 0."""
     is_custom = (scheme_mode == "CUSTOM")
     tag = ("自定义" if is_custom else "叠色") + ("·断口" if gap_on else "")
-    label = f"黑洞 · 分色细弧 · {tag} 0.7.9"
+    label = f"黑洞 · 分色细弧 · {tag} 0.8.0"
     existing = bpy.data.node_groups.get(label)
     if existing and existing.type == "SHADER":
         return existing
@@ -448,10 +448,10 @@ def shared_split_arcs_group(scheme_mode="SPECTRAL", gap_on=False):
 
 
 def shared_rainbow_fringe_group():
-    """Shared lean spectral rainbow rim fringe (0.7.9):
+    """Shared lean spectral rainbow rim fringe (0.8.0):
     Cyan/green/yellow on the inner lip (d < 0), pink/magenta/violet on the outer lip (d > 0),
     with angular spectral flow shifted by 变化's 色相偏. Always spectral even in 自定义 mode!"""
-    label = "黑洞 · 彩虹描边层 0.7.9"
+    label = "黑洞 · 彩虹描边层 0.8.0"
     existing = bpy.data.node_groups.get(label)
     if existing and existing.type == "SHADER":
         return existing
@@ -516,10 +516,10 @@ def _eval_rainbow_fringe(g, d_rad, u_ang, strength, width=1.0, label="彩虹描�
 
 
 def shared_crystal_facets_group(scheme_mode="SPECTRAL"):
-    """Lean scheme-specialized ShaderNodeTree for 晶体面 (0.7.9)."""
+    """Lean scheme-specialized ShaderNodeTree for 晶体面 (0.8.0)."""
     is_custom = (scheme_mode == "CUSTOM")
     tag = "自定义" if is_custom else "叠色"
-    label = f"黑洞 · 晶体面 · {tag} 0.7.9"
+    label = f"黑洞 · 晶体面 · {tag} 0.8.0"
     existing = bpy.data.node_groups.get(label)
     if existing and existing.type == "SHADER":
         return existing
@@ -626,10 +626,10 @@ def shared_crystal_facets_group(scheme_mode="SPECTRAL"):
 
 
 def shared_surface_fx_group(surf_type="CONTOUR", surface_image=None):
-    """Mode-specialized ShaderNodeTree for 表面效果 (CONTOUR / TEXTURE / LASER) in 0.7.9.
+    """Mode-specialized ShaderNodeTree for 表面效果 (CONTOUR / TEXTURE / LASER) in 0.8.0.
     Never evaluates 3x 3D Noise when TEXTURE is active, and never exists in the shader when NONE."""
     img_name = surface_image.name if (surface_image is not None and surf_type in ("TEXTURE", "LASER")) else None
-    label = f"黑洞 · 表面效果 · {surf_type}" + (f" · {img_name}" if img_name else "") + " 0.7.9"
+    label = f"黑洞 · 表面效果 · {surf_type}" + (f" · {img_name}" if img_name else "") + " 0.8.0"
     existing = bpy.data.node_groups.get(label)
     if existing and existing.type == "SHADER":
         if surface_image is not None:
@@ -1120,7 +1120,7 @@ def style_accretion(g, ctx):
     total = v("ADD", total, v("SCALE", lo_col, m("MULTIPLY", m("ADD", m("MULTIPLY", bed, 1.9), m("MULTIPLY", out_halo, 1.45)), dir_boost)))
     total = v("ADD", total, v("SCALE", oe_col, m("MULTIPLY", m("MULTIPLY", outer_edge, dir_boost), 3.8)))
 
-    # 0.7.9 彩边强度: spectral rainbow fringe ONLY on the inner edge of the band & the outer rim (gold stays gold!)
+    # 0.8.0 彩边强度: spectral rainbow fringe ONLY on the inner edge of the band & the outer rim (gold stays gold!)
     if ctx.get("rainbow_on"):
         rb_str = ctx["rainbow_str"]
         u_rb = ctx["u_rb"]
@@ -1318,7 +1318,7 @@ def style_concentric(g, ctx):
     tip_core_rad = g.lobe(m("SUBTRACT", be, m("SUBTRACT", glint_r, 0.025)), .022, "尖闪核径")
     total = v("ADD", total, v("SCALE", tip_core_c, m("MULTIPLY", m("MULTIPLY", tip_core_az, tip_core_rad), 7.8)))
 
-    # 0.7.9 彩边强度: thin-film spectral fringe on concentric ring edges, strongest on inner bright ring & wing tips!
+    # 0.8.0 彩边强度: thin-film spectral fringe on concentric ring edges, strongest on inner bright ring & wing tips!
     # Uses 2 lean group calls (inner bright ring + outer concentric ring) to keep SVM stack well below 170!
     if ctx.get("rainbow_on"):
         rb_str = ctx["rainbow_str"]
@@ -1392,7 +1392,7 @@ def build_core_shader(g, style_id, scheme_mode="SPECTRAL", shell_role="CARRIER",
     sep_ve = g.node("ShaderNodeSeparateXYZ", "变化E", [(0, var_e_v)])
     p4, rim_ph2, extra_phase = sep_ve.outputs["X"], sep_ve.outputs["Y"], sep_ve.outputs["Z"]
 
-    # 0.7.9 外观各不同: per-instance variation driven by Cycles Object Info -> Random (0 nodes when OFF!)
+    # 0.8.0 外观各不同: per-instance variation driven by Cycles Object Info -> Random (0 nodes when OFF!)
     if inst_var_on:
         oi_iv = g.node("ShaderNodeObjectInfo", "实例随机")
         r_inst = oi_iv.outputs["Random"]
@@ -1435,7 +1435,7 @@ def build_core_shader(g, style_id, scheme_mode="SPECTRAL", shell_role="CARRIER",
     thickness = g.attribute(P.RING_THICKNESS)
     brightness = g.attribute(P.BRIGHT)
 
-    # 0.7.9 彩边强度: completely omitted from node tree when rainbow_on is False!
+    # 0.8.0 彩边强度: completely omitted from node tree when rainbow_on is False!
     # On 能源穹顶 (SPLIT + SPECTRAL), the 0.7.7 spectral rim & arcs are preserved 100% unchanged at 彩边强度 = 1.0!
     is_energy_dome_spec = (style_id == "SPLIT" and not is_custom)
     eff_rb_layer = bool(rainbow_on) and not is_energy_dome_spec
@@ -1786,7 +1786,7 @@ def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_
     if eff_light:
         flags.append("接触光")
     suffix = ("·" + "+".join(flags)) if flags else ""
-    label = f"黑洞 · {style_label} · {shell_tag}{suffix} 0.7.9"
+    label = f"黑洞 · {style_label} · {shell_tag}{suffix} 0.8.0"
 
     tree = bpy.data.node_groups.new(label, "ShaderNodeTree")
     tree.interface.new_socket(name="表面", in_out="OUTPUT", socket_type="NodeSocketShader")
@@ -1840,7 +1840,7 @@ def shared_core_material(style_id, surface_image=None):
 
 def shared_lens_material():
     """Minimal viewport-guide material (黑洞 · 引力壳 is hide_render=True)."""
-    label = "黑洞 · 引力壳 0.7.9"
+    label = "黑洞 · 引力壳 0.8.0"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "lens":
         return original
@@ -1862,14 +1862,14 @@ def shared_lens_material():
 
 
 # ---------------------------------------------------------------------------
-# Arbitrary-mesh Outline Mode shader (0.7.9: all 6 preset styles mapped to
+# Arbitrary-mesh Outline Mode shader (0.8.0: all 6 preset styles mapped to
 # silhouette equivalents + clean object-space 等高线/贴图/镭射 & 3D 晶体面!)
 # ---------------------------------------------------------------------------
 
 def shared_outline_crystal_group(scheme_mode="SPECTRAL"):
     """Clean 3D object-space Voronoi crystal facets for arbitrary outline meshes (scale-invariant)."""
     is_custom = (scheme_mode == "CUSTOM")
-    label = f"黑洞 · 轮廓晶体面 · {'自选' if is_custom else '叠色'} 0.7.9"
+    label = f"黑洞 · 轮廓晶体面 · {'自选' if is_custom else '叠色'} 0.8.0"
     existing = bpy.data.node_groups.get(label)
     if existing and existing.type == "SHADER":
         return existing
@@ -1953,7 +1953,7 @@ def shared_outline_surface_fx_group(surf_type="CONTOUR", surface_image=None):
     Uses true tangent-plane finite differences (no spherical normalization!) so lines stay
     crisp and glowing on the dark body across Suzanne, Torus, flat Cube, and 3D Text."""
     img_name = surface_image.name if (surface_image is not None and surf_type in ("TEXTURE", "LASER")) else None
-    label = f"黑洞 · 轮廓表面效果 · {surf_type}" + (f" · {img_name}" if img_name else "") + " 0.7.9"
+    label = f"黑洞 · 轮廓表面效果 · {surf_type}" + (f" · {img_name}" if img_name else "") + " 0.8.0"
     existing = bpy.data.node_groups.get(label)
     if existing and existing.type == "SHADER":
         if surface_image is not None:
@@ -2127,9 +2127,11 @@ def shared_outline_surface_fx_group(surf_type="CONTOUR", surface_image=None):
 
 
 def build_outline_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs=True, crystal=False,
-                         surf_type="NONE", surface_image=None):
-    """Build a scale-invariant silhouette black-hole shader for arbitrary meshes/text,
-    supporting all 6 preset styles (SPLIT / MULTI_RING / ACCRETION / THIN_EDGE / CONCENTRIC / LAYERED)."""
+                         surf_type="NONE", surface_image=None, use_smooth_attr=False):
+    """Build a noise-free, scale-invariant silhouette black-hole shader (0.8.0):
+    - Merge groups (use_smooth_attr=True) read exact analytic bh_smooth_n & bh_convex attributes.
+    - User outline objects (use_smooth_attr=False) use noise-free Phong geo.Normal + geo.Pointiness
+      (zero Bevel noise, zero modifiers on user mesh!) + outward-facing convexity gate to keep concave holes dark."""
     m, v = g.scalar, g.vector
     is_custom = (scheme_mode == "CUSTOM")
     has_surf = (surf_type in ("CONTOUR", "LASER") or (surf_type == "TEXTURE" and surface_image is not None))
@@ -2143,37 +2145,41 @@ def build_outline_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs
     char_local = m("MAXIMUM", g.attribute(P.OUTLINE_SIZE_ATTR), 1e-4)
     bbox_ctr = g.attribute(P.OUTLINE_CENTER_ATTR, "Vector")
 
-    # Scale-invariant world size (average of 3 local axis lengths in world space)
-    sx_w = v("LENGTH", g.transform((1.0, 0.0, 0.0), "OBJECT", "WORLD", "VECTOR"))
-    sy_w = v("LENGTH", g.transform((0.0, 1.0, 0.0), "OBJECT", "WORLD", "VECTOR"))
-    sz_w = v("LENGTH", g.transform((0.0, 0.0, 1.0), "OBJECT", "WORLD", "VECTOR"))
-    scale_w = m("MAXIMUM", m("DIVIDE", m("ADD", m("ADD", sx_w, sy_w), sz_w), 3.0), 1e-4)
-    char_w = m("MULTIPLY", char_local, scale_w)
-
     t_cl = g.node("ShaderNodeClamp", "厚度限幅", [(0, thickness), (1, 0.15), (2, 4.0)], clamp_type="MINMAX").outputs[0]
     i_w = v("NORMALIZE", geo.outputs["Incoming"])
     n_raw = v("NORMALIZE", geo.outputs["Normal"])
 
-    # Bevel normal smoothly rounds sharp edges on flat-shaded Cubes & 3D Text while preserving
-    # smooth silhouettes on Suzanne & Torus! Radius scales strictly with object world size.
-    bev_scale = 0.030 if style_id == "THIN_EDGE" else (0.048 if style_id == "LAYERED" else 0.036)
-    r_bev = m("MINIMUM", m("MAXIMUM", m("MULTIPLY", m("MULTIPLY", char_w, bev_scale), t_cl), 1e-4),
-              m("MULTIPLY", char_w, 0.24))
-    n_bev = v("NORMALIZE", g.node("ShaderNodeBevel", "边缘柔化法线",
-                                  [("Radius", r_bev)], samples=4).outputs["Normal"])
-    n_true = v("NORMALIZE", geo.outputs["True Normal"])
-    ndot_true = m("ABSOLUTE", v("DOT_PRODUCT", n_bev, n_true))
-    crease = g.clamp01(m("MULTIPLY", m("SUBTRACT", 1.0, ndot_true), 4.2))
-    n_use = n_bev
+    # Normalized object-space coordinates (computed early so outward convexity gate reuses it!)
+    local = g.transform(geo.outputs["Position"], "WORLD", "OBJECT")
+    p_obj = v("SCALE", v("SUBTRACT", local, bbox_ctr), m("DIVIDE", 1.0, char_local))
 
-    ndotv = m("ABSOLUTE", v("DOT_PRODUCT", n_use, i_w))
-    facing = g.clamp01(m("SUBTRACT", 1.0, ndotv))
-    # Sharpen grazing falloff so oblique flat faces and interior front ridges stay sleek dark void,
-    # while true outer silhouettes (even on flat Cube / 3D Text) glow cleanly!
-    facing_pow = 1.32 if style_id == "THIN_EDGE" else (1.42 if style_id in ("LAYERED", "ACCRETION") else 1.48)
-    facing_sharp = m("POWER", facing, facing_pow)
-    crease_edge = m("POWER", crease, 0.72)
-    rim_t = m("MAXIMUM", facing_sharp, m("MULTIPLY", crease_edge, m("ADD", 0.18, m("MULTIPLY", 0.82, facing))))
+    if use_smooth_attr:
+        # Merge group: exact C-infinity analytic normal (bh_smooth_n) + analytic convexity (bh_convex)!
+        sn_attr = g.node("ShaderNodeAttribute", "解析法线", attribute_name=P.SMOOTH_NORMAL_ATTR,
+                         attribute_type="GEOMETRY").outputs["Vector"]
+        sn_w = v("NORMALIZE", g.transform(sn_attr, "OBJECT", "WORLD", "NORMAL"))
+        has_sn = m("GREATER_THAN", v("LENGTH", sn_attr), 0.01)
+        n_use = v("NORMALIZE", g.mix_vec(has_sn, n_raw, sn_w))
+        cv_attr = g.node("ShaderNodeAttribute", "解析凸度", attribute_name=P.CONVEX_ATTR,
+                         attribute_type="GEOMETRY").outputs["Fac"]
+        body_convex_gate = g.clamp01(cv_attr)
+        ndotv = m("ABSOLUTE", v("DOT_PRODUCT", n_use, i_w))
+        facing = g.clamp01(m("SUBTRACT", 1.0, ndotv))
+        facing_pow = 1.32 if style_id == "THIN_EDGE" else (1.42 if style_id in ("LAYERED", "ACCRETION") else 1.48)
+        rim_t = m("POWER", facing, facing_pow)
+    else:
+        # User outline object: 100% noise-free Phong normal + Pointiness for sharp convex Cube/Text edges!
+        n_use = n_raw
+        ndotv = m("ABSOLUTE", v("DOT_PRODUCT", n_use, i_w))
+        facing = g.clamp01(m("SUBTRACT", 1.0, ndotv))
+        facing_pow = 1.32 if style_id == "THIN_EDGE" else (1.42 if style_id in ("LAYERED", "ACCRETION") else 1.48)
+        facing_sharp = m("POWER", facing, facing_pow)
+        crease = g.smoothstep01(m("DIVIDE", m("SUBTRACT", geo.outputs["Pointiness"], 0.515), 0.055))
+        rim_t = m("MAXIMUM", facing_sharp, m("MULTIPLY", crease, m("ADD", 0.22, m("MULTIPLY", 0.78, facing))))
+        # Outward-facing convexity gate keeps concave inner holes (e.g. Torus inner hole) cleanly dark!
+        n_obj_g = v("NORMALIZE", g.transform(n_raw, "WORLD", "OBJECT", "NORMAL"))
+        rdot_b = v("DOT_PRODUCT", n_obj_g, v("NORMALIZE", p_obj))
+        body_convex_gate = g.smoothstep01(m("DIVIDE", m("SUBTRACT", rdot_b, -0.18), 0.40))
 
     # Scale-invariant rim coordinate: rim_u = 0 right at the silhouette outline, 1 deep inside dark core
     span_base = {
@@ -2217,9 +2223,7 @@ def build_outline_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs
     glow_col = g.attribute(P.GLOW_COL_ATTR, "Color") if is_custom else None
     inner_col = g.attribute(P.INNER_COL_ATTR, "Color") if is_custom else None
 
-    # Normalized object-space coordinates for patterns & 3D noise
-    local = g.transform(geo.outputs["Position"], "WORLD", "OBJECT")
-    p_obj = v("SCALE", v("SUBTRACT", local, bbox_ctr), m("DIVIDE", 1.0, char_local))
+    # Normalized object-space coordinates already computed above as p_obj
 
     if is_custom:
         depth = v("ADD", inner_col, (.08, .08, .08))
@@ -2471,7 +2475,7 @@ def build_outline_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs
     if surf_em is not None:
         interior_em = v("ADD", interior_em, surf_em)
 
-    total_em_col = v("ADD", v("SCALE", rim_em, brightness), interior_em)
+    total_em_col = v("ADD", v("SCALE", rim_em, m("MULTIPLY", brightness, body_convex_gate)), interior_em)
     em_sh = g.shader("Emission", "轮廓黑洞发光", total_em_col, 1.0)
     front_sh = g.shader("AddShader", "轮廓本体叠加", body_trans, em_sh)
 
@@ -2484,12 +2488,13 @@ def build_outline_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs
 
 
 def shared_outline_material(style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs=True, crystal=False,
-                            surf_type="NONE", surface_image=None):
-    """Return cached lean outline-mode black-hole material for arbitrary meshes/text."""
+                            surf_type="NONE", surface_image=None, use_smooth_attr=False):
+    """Return cached lean outline-mode black-hole material for arbitrary meshes/text/merge groups."""
     eff_arcs = bool(split_arcs)
     eff_cryst = bool(crystal)
     eff_surf = surf_type if (surf_type in ("CONTOUR", "LASER") or (surf_type == "TEXTURE" and surface_image is not None)) else "NONE"
     img_key = surface_image.name if (surface_image is not None and eff_surf in ("TEXTURE", "LASER")) else ""
+    eff_sm = bool(use_smooth_attr)
 
     key_str = "|".join([
         "OUTLINE",
@@ -2497,6 +2502,7 @@ def shared_outline_material(style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs
         scheme_mode,
         "A1" if eff_arcs else "A0",
         "C1" if eff_cryst else "C0",
+        "SM1" if eff_sm else "SM0",
         eff_surf, img_key,
     ])
     for mat in bpy.data.materials:
@@ -2511,19 +2517,21 @@ def shared_outline_material(style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs
         flags.append("自选")
     if eff_arcs:
         flags.append("细弧")
+    if eff_sm:
+        flags.append("解析")
     if eff_cryst:
         flags.append("晶面")
     if eff_surf != "NONE":
         flags.append(eff_surf)
     suffix = ("·" + "+".join(flags)) if flags else ""
-    label = f"黑洞 · 轮廓 · {style_label}{suffix} 0.7.9"
+    label = f"黑洞 · 轮廓 · {style_label}{suffix} 0.8.0"
 
     tree = bpy.data.node_groups.new(label, "ShaderNodeTree")
     tree.interface.new_socket(name="表面", in_out="OUTPUT", socket_type="NodeSocketShader")
     g = Graph(tree)
     g.node("NodeGroupOutput", "表面", [(0, build_outline_shader(
         g, style_id=style_id, scheme_mode=scheme_mode, split_arcs=eff_arcs, crystal=eff_cryst,
-        surf_type=eff_surf, surface_image=surface_image,
+        surf_type=eff_surf, surface_image=surface_image, use_smooth_attr=eff_sm,
     ))])
 
     mat = bpy.data.materials.new(label)
@@ -2544,7 +2552,7 @@ def shared_outline_material(style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs
 
 
 # ---------------------------------------------------------------------------
-# Arbitrary-mesh Outline Mode Outer Halo Shell Shader (0.7.9):
+# Arbitrary-mesh Outline Mode Outer Halo Shell Shader (0.8.0):
 # Renders outer glow, 分色细弧, 多重细环, 吸积光带, 同心虹环, 层叠光晕
 # OUTSIDE the object's silhouette on a low-poly Minkowski-SDF halo shell,
 # reusing the sphere style builders & shared_split_arcs_group!
@@ -2561,7 +2569,21 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
     obj_info = g.node("ShaderNodeObjectInfo", "外壳中心")
 
     i_w = v("NORMALIZE", geo.outputs["Incoming"])
-    n_w = v("NORMALIZE", geo.outputs["Normal"])
+    n_raw_w = v("NORMALIZE", geo.outputs["Normal"])
+
+    # 0.8.0: Read smoothed / analytic normal attribute (bh_smooth_n) & convexity mask (bh_convex)!
+    # Fallback to raw mesh normal if attribute is ever absent.
+    sn_attr = g.node("ShaderNodeAttribute", "外壳平滑法线", attribute_name=P.SMOOTH_NORMAL_ATTR,
+                     attribute_type="GEOMETRY").outputs["Vector"]
+    sn_w = v("NORMALIZE", g.transform(sn_attr, "OBJECT", "WORLD", "NORMAL"))
+    has_sn = m("GREATER_THAN", v("LENGTH", sn_attr), 0.01)
+    n_w = v("NORMALIZE", g.mix_vec(has_sn, n_raw_w, sn_w))
+
+    cv_attr = g.node("ShaderNodeAttribute", "外壳凸度", attribute_name=P.CONVEX_ATTR,
+                     attribute_type="GEOMETRY").outputs["Fac"]
+    # If bh_smooth_n is present, bh_convex is also present; otherwise default 1.0
+    convex_gate = m("ADD", m("SUBTRACT", 1.0, has_sn), m("MULTIPLY", has_sn, g.clamp01(cv_attr)))
+
     ndotv = g.clamp01(m("ABSOLUTE", v("DOT_PRODUCT", n_w, i_w)))
     sin_t = m("SQRT", m("MAXIMUM", m("SUBTRACT", 1.0, m("MULTIPLY", ndotv, ndotv)), 0.0))
 
@@ -2587,16 +2609,19 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
     u_out = g.clamp01(m("DIVIDE", m("SUBTRACT", sin_t, sin_lo), 1.0 - sin_lo))
     b_eff = m("ADD", 1.0, m("MULTIPLY", u_out, b_span))
 
-    # Smooth outer fade (zero hard shell seam) + inner guard so narrow unmerged gaps never show detached rings!
+    # Smooth outer fade + inner guard + convexity gate (keeps concave crotches & Torus inner hole 100% dark!)
     in_gate = g.smoothstep01(m("DIVIDE", m("SUBTRACT", sin_t, in_lo), in_w))
     out_gate = g.smoothstep01(m("DIVIDE", m("SUBTRACT", 1.0, sin_t), 0.050))
-    shell_gate = m("MULTIPLY", in_gate, out_gate)
+    shell_gate = m("MULTIPLY", m("MULTIPLY", in_gate, out_gate), convex_gate)
 
-    # Picture-space orthonormal frame around the object's silhouette (ux, uy, align, cross)
-    rel_w = v("SUBTRACT", geo.outputs["Position"], obj_info.outputs["Location"])
+    # Normalized object-space center & steady picture-space orthonormal frame around the silhouette
+    char_local = m("MAXIMUM", g.attribute(P.OUTLINE_SIZE_ATTR), 1e-4)
+    bbox_ctr = g.attribute(P.OUTLINE_CENTER_ATTR, "Vector")
+    world_ctr = g.transform(bbox_ctr, "OBJECT", "WORLD", "POINT")
+    rel_w = v("SUBTRACT", geo.outputs["Position"], world_ctr)
     rel_cam = v("NORMALIZE", g.transform(rel_w, "WORLD", "CAMERA", "VECTOR"))
     n_cam = v("NORMALIZE", g.transform(n_w, "WORLD", "CAMERA", "VECTOR"))
-    dir_cam = v("NORMALIZE", v("ADD", v("SCALE", rel_cam, 0.55), v("SCALE", n_cam, 0.45)))
+    dir_cam = v("NORMALIZE", v("ADD", v("SCALE", rel_cam, 0.80), v("SCALE", n_cam, 0.20)))
     sep_dc = g.node("ShaderNodeSeparateXYZ", "外壳方位", [(0, dir_cam)])
     rx, ry = sep_dc.outputs["X"], sep_dc.outputs["Y"]
     rlen = m("MAXIMUM", m("SQRT", m("ADD", m("MULTIPLY", rx, rx), m("MULTIPLY", ry, ry))), 1e-5)
@@ -2609,8 +2634,6 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
     theta_rel = m("ARCTAN2", cross, align)
 
     # Normalized object-space direction for 4D orbital noise in ACCRETION / LAYERED
-    char_local = m("MAXIMUM", g.attribute(P.OUTLINE_SIZE_ATTR), 1e-4)
-    bbox_ctr = g.attribute(P.OUTLINE_CENTER_ATTR, "Vector")
     local = g.transform(geo.outputs["Position"], "WORLD", "OBJECT")
     radial_dir = v("NORMALIZE", v("SCALE", v("SUBTRACT", local, bbox_ctr), m("DIVIDE", 1.0, char_local)))
 
@@ -2800,10 +2823,10 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
         base_pass = trans
 
     back_sh = g.shader("AddShader", "外壳透明叠加", base_pass, em_sh)
-    # Draw ONLY on the BACK face of the halo shell (when Transparent Depth < 2.5)!
-    # Rays hitting the dark core stop before reaching the back face -> ZERO halo bleed across the dark body!
-    # Rays passing OUTSIDE the object's silhouette pass transparently through the front face and illuminate the back face.
-    use_back = m("MULTIPLY", geo.outputs["Backfacing"], m("LESS_THAN", lp.outputs["Transparent Depth"], 2.5))
+    # Draw ONLY on the BACK face of the halo shell when Transparent Depth < 1.5!
+    # Unoccluded outer rays pass only through halo front (TD == 1 < 1.5 -> illuminated!).
+    # Rays passing through a translucent dark core have TD >= 2 -> ZERO halo bleed inside the dark core!
+    use_back = m("MULTIPLY", geo.outputs["Backfacing"], m("LESS_THAN", lp.outputs["Transparent Depth"], 1.5))
     return g.shader("MixShader", "只绘外壳背面", use_back, trans, back_sh)
 
 
@@ -2835,7 +2858,7 @@ def shared_outline_halo_material(style_id="SPLIT", scheme_mode="SPECTRAL",
     if eff_grav:
         flags.append("引力")
     suffix = ("·" + "+".join(flags)) if flags else ""
-    label = f"黑洞 · 轮廓外壳 · {style_label}{suffix} 0.7.9"
+    label = f"黑洞 · 轮廓外壳 · {style_label}{suffix} 0.8.0"
 
     tree = bpy.data.node_groups.new(label, "ShaderNodeTree")
     tree.interface.new_socket(name="表面", in_out="OUTPUT", socket_type="NodeSocketShader")

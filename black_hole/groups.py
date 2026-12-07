@@ -1,4 +1,4 @@
-"""0.7.9 Merge groups (metaball-like SDF smooth-min) and Array / Mirror collection instancing."""
+"""0.8.0 Merge groups (analytic Newton-projected SDF smooth-min + analytic halo) and Array / Mirror instancing."""
 import json
 import math
 import bpy
@@ -92,11 +92,60 @@ def _gn_v(tree, op, a, b=None):
     return n.outputs["Value" if op in ("DISTANCE", "DOT_PRODUCT", "LENGTH") else "Vector"]
 
 
-def build_merge_sdf_gn(group_name, member_objs, scale_source_obj=None):
-    """Build a live Geometry Nodes tree producing a smooth low-poly metaball SDF mesh
-    from member black hole spheres (or array copies) via VolumeCube + shifted Log-Sum-Exp smin.
-    Updates instantaneously in C++ whenever any member moves or changes 直径."""
-    ng_name = f"黑洞 · 融合几何 · {group_name}"
+def _gn_smoothstep(tree, x, lo, hi):
+    t = _gn_m(tree, "DIVIDE", _gn_m(tree, "SUBTRACT", x, lo), max(hi - lo, 1e-5))
+    t = _gn_m(tree, "MINIMUM", _gn_m(tree, "MAXIMUM", t, 0.0), 1.0)
+    tt = _gn_m(tree, "MULTIPLY", t, t)
+    return _gn_m(tree, "MULTIPLY", tt, _gn_m(tree, "SUBTRACT", 3.0, _gn_m(tree, "MULTIPLY", 2.0, t)))
+
+
+def _eval_lse_sdf_and_grad(tree, pos_sock, ctrs, rads, s_val):
+    """Evaluate exact shifted Log-Sum-Exp smooth-min SDF and its exact analytical gradient at pos_sock:
+      sdf(p)  = d_min - s * ln(sum_i w_i),   w_i = exp(-(d_i - d_min) / s)
+      grad(p) = (sum_i w_i * (p - c_i) / |p - c_i|) / (sum_i w_i)
+    Returns (sdf, grad_vec, grad_len, n_unit)."""
+    dists = []
+    udirs = []
+    for ctr, r_i in zip(ctrs, rads):
+        dv = _gn_v(tree, "SUBTRACT", pos_sock, ctr)
+        dl = _gn_m(tree, "MAXIMUM", _gn_v(tree, "LENGTH", dv), 1e-5)
+        u_i = _gn_v(tree, "SCALE", dv, _gn_m(tree, "DIVIDE", 1.0, dl))
+        d_i = _gn_m(tree, "SUBTRACT", dl, r_i)
+        dists.append(d_i)
+        udirs.append(u_i)
+
+    d_min = dists[0]
+    for d_i in dists[1:]:
+        d_min = _gn_m(tree, "MINIMUM", d_min, d_i)
+
+    inv_neg_s = _gn_m(tree, "DIVIDE", -1.0, s_val)
+    w_sum = None
+    g_sum = None
+    for d_i, u_i in zip(dists, udirs):
+        diff = _gn_m(tree, "SUBTRACT", d_i, d_min)
+        arg = _gn_m(tree, "MAXIMUM", _gn_m(tree, "MULTIPLY", diff, inv_neg_s), -40.0)
+        w_i = _gn_m(tree, "EXPONENT", arg)
+        w_sum = w_i if w_sum is None else _gn_m(tree, "ADD", w_sum, w_i)
+        wu = _gn_v(tree, "SCALE", u_i, w_i)
+        g_sum = wu if g_sum is None else _gn_v(tree, "ADD", g_sum, wu)
+
+    w_safe = _gn_m(tree, "MAXIMUM", w_sum, 1.0)
+    ln_sum = _gn_m(tree, "LOGARITHM", w_safe, math.e)
+    sdf = _gn_m(tree, "SUBTRACT", d_min, _gn_m(tree, "MULTIPLY", s_val, ln_sum))
+    grad = _gn_v(tree, "SCALE", g_sum, _gn_m(tree, "DIVIDE", 1.0, w_safe))
+    g_len = _gn_v(tree, "LENGTH", grad)
+    n_unit = _gn_v(tree, "NORMALIZE", grad)
+    return sdf, grad, g_len, n_unit
+
+
+def build_merge_sdf_gn(group_name, member_objs, scale_source_obj=None, is_halo=False):
+    """Build a live 0.8.0 analytic Geometry Nodes tree for a merge group (core OR outer halo shell):
+    - Uniform VolumeCube -> VolumeToMesh (Adaptivity = 0.0, zero stretched adaptive triangles!)
+    - 2 exact Newton projection steps onto the analytical shifted Log-Sum-Exp smooth-min surface
+    - Exact analytical normal attribute (bh_smooth_n) + convexity mask (bh_convex) stored on POINT domain!
+    Updates live in C++ whenever any member moves, changes 直径, or changes 融合程度."""
+    suffix = "外壳几何" if is_halo else "融合几何"
+    ng_name = f"黑洞 · {suffix} · {group_name}"
     old = bpy.data.node_groups.get(ng_name)
     if old and old.type == "GEOMETRY":
         bpy.data.node_groups.remove(old, do_unlink=True)
@@ -105,6 +154,9 @@ def build_merge_sdf_gn(group_name, member_objs, scale_source_obj=None):
     tree.interface.new_socket(name="Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
     s_blend = tree.interface.new_socket(name="融合程度", in_out="INPUT", socket_type="NodeSocketFloat")
     s_blend.default_value = 0.45
+    if is_halo:
+        s_off = tree.interface.new_socket(name="外扩距离", in_out="INPUT", socket_type="NodeSocketFloat")
+        s_off.default_value = 0.36
     tree.interface.new_socket(name="材质", in_out="INPUT", socket_type="NodeSocketMaterial")
     tree.interface.new_socket(name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
 
@@ -114,8 +166,8 @@ def build_merge_sdf_gn(group_name, member_objs, scale_source_obj=None):
 
     # Radius factor: dark-disc + rim radius of a sphere black hole in world units = abs(scale.x) * (CREST / VISIBLE)
     rad_fac = P.CREST / P.VISIBLE
+    off_sock = _gn_m(tree, "MAXIMUM", gin.outputs["外扩距离"], 0.02) if is_halo else None
 
-    # Optional scale source when merging array/mirror copy empties (which have scale ±1 while source has diameter)
     src_r_sock = None
     if scale_source_obj is not None:
         oi_src = tree.nodes.new("GeometryNodeObjectInfo")
@@ -126,8 +178,8 @@ def build_merge_sdf_gn(group_name, member_objs, scale_source_obj=None):
         src_r_sock = _gn_m(tree, "MULTIPLY", _gn_m(tree, "ABSOLUTE", sep_ss.outputs["X"]), rad_fac)
 
     ctrs = []
-    rads = []
-    dists = []
+    base_rads = []
+    eff_rads = []
     for mob in member_objs:
         oi = tree.nodes.new("GeometryNodeObjectInfo")
         oi.transform_space = "RELATIVE"
@@ -141,44 +193,30 @@ def build_merge_sdf_gn(group_name, member_objs, scale_source_obj=None):
         else:
             r_i = _gn_m(tree, "MULTIPLY", sx_abs, rad_fac)
         r_i = _gn_m(tree, "MAXIMUM", r_i, 0.02)
-        d_i = _gn_m(tree, "SUBTRACT", _gn_v(tree, "DISTANCE", pos, ctr), r_i)
         ctrs.append(ctr)
-        rads.append(r_i)
-        dists.append(d_i)
+        base_rads.append(r_i)
+        eff_rads.append(_gn_m(tree, "ADD", r_i, off_sock) if is_halo else r_i)
 
     n_mem = max(len(member_objs), 1)
-    r_sum = rads[0]
-    for r_i in rads[1:]:
+    r_sum = base_rads[0]
+    for r_i in base_rads[1:]:
         r_sum = _gn_m(tree, "ADD", r_sum, r_i)
     r_avg = _gn_m(tree, "DIVIDE", r_sum, float(n_mem))
 
-    # Smooth-min softness s = r_avg * (0.04 + 0.58 * 融合程度)
+    # Smooth-min softness s = r_avg * (0.04 + 0.58 * 融合程度) (+ gentle smoothing margin on halo shell)
     blend_cl = _gn_m(tree, "MINIMUM", _gn_m(tree, "MAXIMUM", gin.outputs["融合程度"], 0.0), 1.0)
-    s_val = _gn_m(tree, "MAXIMUM", _gn_m(tree, "MULTIPLY", r_avg, _gn_m(tree, "ADD", 0.04, _gn_m(tree, "MULTIPLY", blend_cl, 0.58))), 0.01)
+    s_core = _gn_m(tree, "MAXIMUM", _gn_m(tree, "MULTIPLY", r_avg, _gn_m(tree, "ADD", 0.04, _gn_m(tree, "MULTIPLY", blend_cl, 0.58))), 0.01)
+    s_val = _gn_m(tree, "ADD", s_core, _gn_m(tree, "MULTIPLY", off_sock, 0.25)) if is_halo else s_core
 
-    # Shifted Log-Sum-Exp smooth-min: d_min - s * ln(sum_i exp(-(d_i - d_min)/s))
-    # 100% order-independent, symmetric for 2..N spheres, never overflows, exact sphere radius when far apart!
-    d_min = dists[0]
-    for d_i in dists[1:]:
-        d_min = _gn_m(tree, "MINIMUM", d_min, d_i)
-
-    inv_neg_s = _gn_m(tree, "DIVIDE", -1.0, s_val)
-    exp_sum = None
-    for d_i in dists:
-        diff = _gn_m(tree, "SUBTRACT", d_i, d_min)
-        arg = _gn_m(tree, "MAXIMUM", _gn_m(tree, "MULTIPLY", diff, inv_neg_s), -40.0)
-        ex = _gn_m(tree, "EXPONENT", arg)
-        exp_sum = ex if exp_sum is None else _gn_m(tree, "ADD", exp_sum, ex)
-
-    ln_sum = _gn_m(tree, "LOGARITHM", _gn_m(tree, "MAXIMUM", exp_sum, 1.0), math.e)
-    sdf = _gn_m(tree, "SUBTRACT", d_min, _gn_m(tree, "MULTIPLY", s_val, ln_sum))
-    density = _gn_m(tree, "MULTIPLY", sdf, -1.0)
+    # VolumeCube density field (-sdf)
+    sdf_v, _, _, _ = _eval_lse_sdf_and_grad(tree, pos, ctrs, eff_rads, s_val)
+    density = _gn_m(tree, "MULTIPLY", sdf_v, -1.0)
 
     # Live bounding box for VolumeCube covering all members + neck margin
-    pad_s = _gn_m(tree, "MULTIPLY", s_val, 1.35)
+    pad_s = _gn_m(tree, "ADD", _gn_m(tree, "MULTIPLY", s_val, 1.35), _gn_m(tree, "MULTIPLY", r_avg, 0.22))
     bb_min = None
     bb_max = None
-    for ctr, r_i in zip(ctrs, rads):
+    for ctr, r_i in zip(ctrs, eff_rads):
         ext = _gn_m(tree, "ADD", r_i, pad_s)
         ext_v = tree.nodes.new("ShaderNodeCombineXYZ")
         tree.links.new(ext, ext_v.inputs["X"])
@@ -192,11 +230,13 @@ def build_merge_sdf_gn(group_name, member_objs, scale_source_obj=None):
     span = _gn_v(tree, "SUBTRACT", bb_max, bb_min)
     sep_sp = tree.nodes.new("ShaderNodeSeparateXYZ")
     tree.links.new(span, sep_sp.inputs["Vector"])
-    vox = _gn_m(tree, "MAXIMUM", _gn_m(tree, "MULTIPLY", r_avg, 0.14), 0.03)
+    vox_fac = 0.145 if is_halo else 0.125
+    max_res = 52.0 if is_halo else 58.0
+    vox = _gn_m(tree, "MAXIMUM", _gn_m(tree, "MULTIPLY", r_avg, vox_fac), 0.03)
 
     def _axis_res(sp_sock):
         raw = _gn_m(tree, "DIVIDE", sp_sock, vox)
-        cl = _gn_m(tree, "MINIMUM", _gn_m(tree, "MAXIMUM", raw, 22.0), 56.0)
+        cl = _gn_m(tree, "MINIMUM", _gn_m(tree, "MAXIMUM", raw, 24.0), max_res)
         return _gn_m(tree, "ROUND", cl)
 
     vc = tree.nodes.new("GeometryNodeVolumeCube")
@@ -208,27 +248,60 @@ def build_merge_sdf_gn(group_name, member_objs, scale_source_obj=None):
     tree.links.new(_axis_res(sep_sp.outputs["Y"]), vc.inputs["Resolution Y"])
     tree.links.new(_axis_res(sep_sp.outputs["Z"]), vc.inputs["Resolution Z"])
 
+    # Uniform meshing (Adaptivity = 0.0) -> clean even quads, zero stretched adaptive triangles!
     v2m = tree.nodes.new("GeometryNodeVolumeToMesh")
     v2m.inputs["Threshold"].default_value = 0.0
-    v2m.inputs["Adaptivity"].default_value = 0.16
+    v2m.inputs["Adaptivity"].default_value = 0.0
     tree.links.new(vc.outputs["Volume"], v2m.inputs["Volume"])
 
     sm = tree.nodes.new("GeometryNodeSetShadeSmooth")
     sm.inputs["Shade Smooth"].default_value = True
     tree.links.new(v2m.outputs["Mesh"], sm.inputs["Geometry"])
 
-    blur = tree.nodes.new("GeometryNodeBlurAttribute")
-    blur.data_type = "FLOAT_VECTOR"
-    blur.inputs["Iterations"].default_value = 3
-    blur.inputs["Weight"].default_value = 0.72
-    tree.links.new(pos, blur.inputs["Value"])
+    # 2 exact damped Newton projection steps onto the true analytic smooth-min surface!
+    cur_geo = sm.outputs["Geometry"]
+    for _step in range(2):
+        sdf_p, grad_p, gl_p, _ = _eval_lse_sdf_and_grad(tree, pos, ctrs, eff_rads, s_val)
+        denom = _gn_m(tree, "MAXIMUM", _gn_m(tree, "MULTIPLY", gl_p, gl_p), 0.25)
+        step_s = _gn_m(tree, "DIVIDE", sdf_p, denom)
+        p_new = _gn_v(tree, "SUBTRACT", pos, _gn_v(tree, "SCALE", grad_p, step_s))
+        sp_n = tree.nodes.new("GeometryNodeSetPosition")
+        tree.links.new(cur_geo, sp_n.inputs["Geometry"])
+        tree.links.new(p_new, sp_n.inputs["Position"])
+        cur_geo = sp_n.outputs["Geometry"]
 
-    sp = tree.nodes.new("GeometryNodeSetPosition")
-    tree.links.new(sm.outputs["Geometry"], sp.inputs["Geometry"])
-    tree.links.new(blur.outputs["Value"], sp.inputs["Position"])
+    # Evaluate exact analytic normal & gradient magnitude at the projected surface!
+    _, _, gl_f, n_exact = _eval_lse_sdf_and_grad(tree, pos, ctrs, eff_rads, s_val)
+
+    st_n = tree.nodes.new("GeometryNodeStoreNamedAttribute")
+    st_n.domain = "POINT"
+    st_n.data_type = "FLOAT_VECTOR"
+    st_n.inputs["Name"].default_value = P.SMOOTH_NORMAL_ATTR
+    tree.links.new(cur_geo, st_n.inputs["Geometry"])
+    tree.links.new(n_exact, st_n.inputs["Value"])
+
+    # Convexity mask: kills pinched concave crotch/saddle patches while preserving the entire smooth outer silhouette
+    # and keeping far-apart isolated spheres (gl_f == 1.0, curv ~ +0.06) 100% 360-deg bright!
+    c_grad = _gn_smoothstep(tree, gl_f, 0.68, 0.96)
+    blur_w = tree.nodes.new("GeometryNodeBlurAttribute")
+    blur_w.data_type = "FLOAT_VECTOR"
+    blur_w.inputs["Iterations"].default_value = 14
+    blur_w.inputs["Weight"].default_value = 0.88
+    tree.links.new(pos, blur_w.inputs["Value"])
+    dp = _gn_v(tree, "SUBTRACT", pos, blur_w.outputs["Value"])
+    curv = _gn_m(tree, "DIVIDE", _gn_v(tree, "DOT_PRODUCT", dp, n_exact), _gn_m(tree, "MAXIMUM", r_avg, 0.05))
+    c_lap = _gn_smoothstep(tree, curv, -0.004, 0.032)
+    convex = _gn_m(tree, "MULTIPLY", c_grad, c_lap)
+
+    st_c = tree.nodes.new("GeometryNodeStoreNamedAttribute")
+    st_c.domain = "POINT"
+    st_c.data_type = "FLOAT"
+    st_c.inputs["Name"].default_value = P.CONVEX_ATTR
+    tree.links.new(st_n.outputs["Geometry"], st_c.inputs["Geometry"])
+    tree.links.new(convex, st_c.inputs["Value"])
 
     set_m = tree.nodes.new("GeometryNodeSetMaterial")
-    tree.links.new(sp.outputs["Geometry"], set_m.inputs["Geometry"])
+    tree.links.new(st_c.outputs["Geometry"], set_m.inputs["Geometry"])
     tree.links.new(gin.outputs["材质"], set_m.inputs["Material"])
     tree.links.new(set_m.outputs["Geometry"], gout.inputs["Geometry"])
     return tree
@@ -354,8 +427,9 @@ def create_merge_group(context, members, sync_outline_fn):
     grp_obj.bh_escape_particles = False
     grp_obj.bh_viewport_preview = bool(first_sphere.bh_viewport_preview)
 
-    # Attach 0.7.7 live outer halo shell in the same child collection!
-    FX.create_outline_halo(context, grp_obj, collection=child_col)
+    # Attach 0.8.0 analytic outer halo shell (exact offset smooth-min SDF -> zero double-voxelization!)
+    halo_ng = build_merge_sdf_gn(grp_name, members, scale_source_obj=scale_src, is_halo=True)
+    FX.create_outline_halo(context, grp_obj, collection=child_col, node_group_override=halo_ng)
 
     sync_merge_group(grp_obj, sync_outline_fn)
     return grp_obj
@@ -407,6 +481,9 @@ def split_merge_group(scene, group_obj):
     _set_member_cores_hidden(members, hidden=False)
     gn_trees = [m.node_group for m in group_obj.modifiers if m.type == "NODES" and m.node_group]
     for ch in list(group_obj.children):
+        for m in ch.modifiers:
+            if m.type == "NODES" and m.node_group and m.node_group not in gn_trees:
+                gn_trees.append(m.node_group)
         bpy.data.objects.remove(ch, do_unlink=True)
     bpy.data.objects.remove(group_obj, do_unlink=True)
     for ng in gn_trees:

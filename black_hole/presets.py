@@ -1,4 +1,4 @@
-"""Constants, enums, deterministic variation hash, and presets for 黑洞能源 0.7.9."""
+"""Constants, enums, deterministic variation hash, and presets for 黑洞能源 0.8.0."""
 import colorsys
 import math
 
@@ -25,33 +25,35 @@ IOR = 1.6
 BASE_WATTS = 320.0
 
 TAG = "black_hole_010"
-ROLE = "bh_role_079"
-VERSION_TAG = "bh_v079"
-OUTLINE_TAG = "bh_outline_079"
+ROLE = "bh_role_080"
+VERSION_TAG = "bh_v080"
+OUTLINE_TAG = "bh_outline_080"
 OUTLINE_SIZE_ATTR = "bh_outline_size"
 OUTLINE_CENTER_ATTR = "bh_outline_ctr"
-OUTLINE_ORIG_MATS_TAG = "bh_orig_mats_079"
-OUTLINE_ORIG_VIS_TAG = "bh_orig_vis_079"
+SMOOTH_NORMAL_ATTR = "bh_smooth_n"
+CONVEX_ATTR = "bh_convex"
+OUTLINE_ORIG_MATS_TAG = "bh_orig_mats_080"
+OUTLINE_ORIG_VIS_TAG = "bh_orig_vis_080"
 COLLECTION_ROOT_NAME = "黑洞"
-COLLECTION_ROOT_TAG = "bh_root_col_079"
-COLLECTION_OWNER_TAG = "bh_col_owner_079"
-COLLECTION_NAME_TAG = "bh_col_name_079"
-MATERIAL_TAG = "black_hole_optics_079"
-MATERIAL_STYLE_TAG = "bh_style_079"
-MATERIAL_KEY_TAG = "bh_mat_key_079"
-ANGLE_AUTO_VAL_TAG = "bh_angle_auto_079"
+COLLECTION_ROOT_TAG = "bh_root_col_080"
+COLLECTION_OWNER_TAG = "bh_col_owner_080"
+COLLECTION_NAME_TAG = "bh_col_name_080"
+MATERIAL_TAG = "black_hole_optics_080"
+MATERIAL_STYLE_TAG = "bh_style_080"
+MATERIAL_KEY_TAG = "bh_mat_key_080"
+ANGLE_AUTO_VAL_TAG = "bh_angle_auto_080"
 RAINBOW_RIM_ATTR = "bh_rainbow_rim"
 DEFAULT_RAINBOW_RIM = 1.0
 
-# 0.7.9 Merge groups & Array / Mirror instancing tags
+# 0.7.9 / 0.8.0 Merge groups & Array / Mirror instancing tags
 INSTANCE_VAR_ATTR = "bh_inst_var"
-MERGE_GROUP_TAG = "bh_merge_group_079"
-MERGE_MEMBERS_TAG = "bh_merge_members_079"
-ARRAY_CTRL_TAG = "bh_array_ctrl_079"
-MIRROR_CTRL_TAG = "bh_mirror_ctrl_079"
-ARRAY_SOURCE_TAG = "bh_array_src_079"
-ARRAY_COPY_TAG = "bh_array_copy_079"
-ARRAY_CORE_COL_TAG = "bh_core_col_079"
+MERGE_GROUP_TAG = "bh_merge_group_080"
+MERGE_MEMBERS_TAG = "bh_merge_members_080"
+ARRAY_CTRL_TAG = "bh_array_ctrl_080"
+MIRROR_CTRL_TAG = "bh_mirror_ctrl_080"
+ARRAY_SOURCE_TAG = "bh_array_src_080"
+ARRAY_COPY_TAG = "bh_array_copy_080"
+ARRAY_CORE_COL_TAG = "bh_core_col_080"
 
 ARRAY_MODES = [
     ("LINEAR", "直线", "沿指定轴向等距排列黑洞副本"),

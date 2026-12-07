@@ -1,14 +1,14 @@
 """Camera-ray emission, single-pass Cycles deflection, per-hole deterministic variation (变化 / 换一个),
-camera-aware disc clearance, full shape-driven outline halo shells & FX, rainbow rim accent (彩边强度),
-metaball-like black-hole merging (融合), array/mirror collection instancing (阵列/镜像),
-and collection management for 黑洞能源 0.7.9."""
+camera-aware disc clearance, smooth noise-free outline halo shells & FX, rainbow rim accent (彩边强度),
+analytic Newton-projected metaball merging (融合), array/mirror collection instancing (阵列/镜像),
+and collection management for 黑洞能源 0.8.0."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 7, 9),
+    "version": (0, 8, 0),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
-    "description": "高性能多预设黑洞、融球融合、阵列与镜像实例化、任意物体光环壳、彩边强度与集合管理",
+    "description": "高性能多预设黑洞、丝滑解析融球融合与任意物体轮廓光环、阵列与镜像实例化、彩边强度与集合管理",
     "category": "Add Mesh",
 }
 
@@ -95,11 +95,11 @@ def _set_light_ui(obj, value):
         obj.update_tag()
 
 
-def is_outline_v079(obj):
+def is_outline_v080(obj):
     return bool(obj and obj.get(P.OUTLINE_TAG))
 
 
-def is_v079(obj):
+def is_v080(obj):
     return bool(obj and obj.get(VERSION_TAG) and not obj.get(P.OUTLINE_TAG))
 
 
@@ -116,33 +116,36 @@ def ctrl_for(obj):
 
 
 def sphere_for(obj):
-    if obj and (obj.get(ROLE) or obj.get("bh_role_078") or obj.get("bh_role_077") or obj.get("bh_role_076")
-                or obj.get("bh_role_075") or obj.get("bh_role_074") or obj.get("bh_role_073")
-                or obj.get("bh_role_072") or obj.get("bh_role_071") or obj.get("bh_role_070")
-                or obj.get("bh_role_060") or obj.get("bh_role_050") or obj.get("bh_role_040")
-                or obj.get("bh_role_030") or (obj.type == "LIGHT" and obj.get(TAG))):
+    if obj and (obj.get(ROLE) or obj.get("bh_role_079") or obj.get("bh_role_078") or obj.get("bh_role_077")
+                or obj.get("bh_role_076") or obj.get("bh_role_075") or obj.get("bh_role_074")
+                or obj.get("bh_role_073") or obj.get("bh_role_072") or obj.get("bh_role_071")
+                or obj.get("bh_role_070") or obj.get("bh_role_060") or obj.get("bh_role_050")
+                or obj.get("bh_role_040") or obj.get("bh_role_030")
+                or (obj.type == "LIGHT" and obj.get(TAG))):
         obj = obj.parent
-    if obj and is_outline_v079(obj):
+    if obj and is_outline_v080(obj):
         return obj
     return obj if obj and obj.type == "MESH" and obj.get(TAG) else None
 
 
 # Aliases for script compatibility
-is_outline_v078 = is_outline_v079
-is_outline_v077 = is_outline_v079
-is_outline_v076 = is_outline_v079
-is_outline_v075 = is_outline_v079
-is_outline_v074 = is_outline_v079
-is_outline_v073 = is_outline_v079
-is_v078 = is_v079
-is_v077 = is_v079
-is_v076 = is_v079
-is_v075 = is_v079
-is_v074 = is_v079
-is_v073 = is_v079
-is_v072 = is_v079
-is_v071 = is_v079
-is_v070 = is_v079
+is_outline_v079 = is_outline_v080
+is_outline_v078 = is_outline_v080
+is_outline_v077 = is_outline_v080
+is_outline_v076 = is_outline_v080
+is_outline_v075 = is_outline_v080
+is_outline_v074 = is_outline_v080
+is_outline_v073 = is_outline_v080
+is_v079 = is_v080
+is_v078 = is_v080
+is_v077 = is_v080
+is_v076 = is_v080
+is_v075 = is_v080
+is_v074 = is_v080
+is_v073 = is_v080
+is_v072 = is_v080
+is_v071 = is_v080
+is_v070 = is_v080
 
 
 def _pick_fresh_variation(scene=None, exclude=None):
@@ -241,6 +244,7 @@ def sync_outline_object(obj, force_full=False):
         crystal=bool(obj.bh_crystal),
         surf_type=obj.bh_surface_type,
         surface_image=active_img,
+        use_smooth_attr=GRP.is_merge_group(obj),
     )
     if obj.material_slots:
         for slot in obj.material_slots:

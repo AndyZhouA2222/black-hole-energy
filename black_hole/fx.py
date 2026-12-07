@@ -1,4 +1,4 @@
-"""Optional static/animated FX child objects for 黑洞能源 0.7.9:
+"""Optional static/animated FX child objects for 黑洞能源 0.8.0:
 体积雾, 闪光微尘, 碎石, 逸散粒子 — with 视口预览 (Is Viewport),
 分布方式 (环绕一圈 3D / 面向相机), and organic randomness + 随机种子."""
 import math
@@ -54,7 +54,7 @@ def _vec_close(a, b, eps=1e-5):
 # ---------------------------------------------------------------------------
 
 def shared_haze_material():
-    label = "黑洞 · 体积雾 0.7.9"
+    label = "黑洞 · 体积雾 0.8.0"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "haze":
         return original
@@ -568,7 +568,7 @@ def _build_spiral_points(tree, count, angle_sock, r_min, r_max, power_r, swirl_t
 # ---------------------------------------------------------------------------
 
 def shared_sparkles_material():
-    label = "黑洞 · 闪光微尘材质 0.7.9"
+    label = "黑洞 · 闪光微尘材质 0.8.0"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "sparkles":
         return original
@@ -601,7 +601,7 @@ def shared_sparkles_material():
 
 def shared_sparkles_gn(animated=False, layout_mode="AROUND"):
     ltag = "相机" if layout_mode == "CAMERA" else "环绕"
-    label = f"黑洞 · 闪光微尘 · {'动画' if animated else '静态'}·{ltag} 0.7.9"
+    label = f"黑洞 · 闪光微尘 · {'动画' if animated else '静态'}·{ltag} 0.8.0"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -678,7 +678,7 @@ def create_sparkles(context, sphere, collection=None):
 # ---------------------------------------------------------------------------
 
 def default_rock_material():
-    label = "黑洞 · 默认碎石 0.7.9"
+    label = "黑洞 · 默认碎石 0.8.0"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "default_rock":
         return original
@@ -746,7 +746,7 @@ def _rock_chunk_proto(tree):
 
 def shared_debris_gn(animated=False, layout_mode="AROUND"):
     ltag = "相机" if layout_mode == "CAMERA" else "环绕"
-    label = f"黑洞 · 碎石 · {'动画' if animated else '静态'}·{ltag} 0.7.9"
+    label = f"黑洞 · 碎石 · {'动画' if animated else '静态'}·{ltag} 0.8.0"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -1109,7 +1109,7 @@ def sync_fx_children(sphere, force_full=False, scene=None, children_override=Non
 # ---------------------------------------------------------------------------
 
 def shared_escape_hole_material():
-    label = "黑洞 · 逸散黑洞粒子材质 0.7.9"
+    label = "黑洞 · 逸散黑洞粒子材质 0.8.0"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "escape_hole":
         return original
@@ -1179,7 +1179,7 @@ def shared_escape_hole_material():
 
 
 def shared_escape_dot_material():
-    label = "黑洞 · 逸散发光粒子材质 0.7.9"
+    label = "黑洞 · 逸散发光粒子材质 0.8.0"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "escape_dot":
         return original
@@ -1321,7 +1321,7 @@ def _build_escape_cloud(tree, count_sock, r_min, r_max, power_r, seed_base,
 
 def shared_escape_gn(animated=False, layout_mode="AROUND"):
     ltag = "相机" if layout_mode == "CAMERA" else "环绕"
-    label = f"黑洞 · 逸散粒子 · {'动画' if animated else '静态'}·{ltag} 0.7.9"
+    label = f"黑洞 · 逸散粒子 · {'动画' if animated else '静态'}·{ltag} 0.8.0"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -1475,13 +1475,21 @@ def create_escape_particles(context, sphere, collection=None):
 
 
 # ---------------------------------------------------------------------------
-# 5. Outline-Mode Live Minkowski-SDF Halo Shell & Shape-Shaped Haze (0.7.9)
+# 5. Outline-Mode Live Minkowski-SDF Halo Shell & Shape-Shaped Haze (0.8.0)
 # ---------------------------------------------------------------------------
 
+def _gn_smoothstep(tree, x, lo, hi):
+    t = _gn_math(tree, "DIVIDE", _gn_math(tree, "SUBTRACT", x, lo), max(hi - lo, 1e-5))
+    t = _gn_math(tree, "MINIMUM", _gn_math(tree, "MAXIMUM", t, 0.0), 1.0)
+    tt = _gn_math(tree, "MULTIPLY", t, t)
+    return _gn_math(tree, "MULTIPLY", tt, _gn_math(tree, "SUBTRACT", 3.0, _gn_math(tree, "MULTIPLY", 2.0, t)))
+
+
 def shared_outline_halo_gn():
-    """Live low-poly smooth Minkowski-SDF offset shell (~600-900 verts) around any mesh/text/curve.
-    Never self-intersects on concave (Torus), sharp (Cube), or thin (3D Text) shapes."""
-    label = "黑洞 · 轮廓光环壳 · 几何 0.7.9"
+    """Live uniform-mesh smooth Minkowski-SDF offset shell (0.8.0):
+    Adaptivity=0 + Position Blur(8) + Smoothed Normal Attribute (bh_smooth_n, Blur 10)
+    + Convexity / Outer-Silhouette Mask (bh_convex) so outer rings stay glass-smooth and inner holes stay dark."""
+    label = "黑洞 · 轮廓光环壳 · 几何 0.8.0"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -1492,7 +1500,11 @@ def shared_outline_halo_gn():
     off_s = tree.interface.new_socket(name="外扩距离", in_out="INPUT", socket_type="NodeSocketFloat")
     off_s.default_value = 0.40
     vox_s = tree.interface.new_socket(name="体素精度", in_out="INPUT", socket_type="NodeSocketFloat")
-    vox_s.default_value = 26.0
+    vox_s.default_value = 32.0
+    rad_s = tree.interface.new_socket(name="特征半径", in_out="INPUT", socket_type="NodeSocketFloat")
+    rad_s.default_value = 0.80
+    ctr_s = tree.interface.new_socket(name="包围中心", in_out="INPUT", socket_type="NodeSocketVector")
+    ctr_s.default_value = (0.0, 0.0, 0.0)
     tree.interface.new_socket(name="材质", in_out="INPUT", socket_type="NodeSocketMaterial")
     tree.interface.new_socket(name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
 
@@ -1509,7 +1521,7 @@ def shared_outline_halo_gn():
     # Uniformly resample input surface so even an 8-vert Cube or 3D Text gets even surface points
     m2v0 = tree.nodes.new("GeometryNodeMeshToVolume")
     m2v0.resolution_mode = "VOXEL_AMOUNT"
-    m2v0.inputs["Voxel Amount"].default_value = 20.0
+    m2v0.inputs["Voxel Amount"].default_value = 26.0
     tree.links.new(ri.outputs["Geometry"], m2v0.inputs["Mesh"])
 
     v2m0 = tree.nodes.new("GeometryNodeVolumeToMesh")
@@ -1525,16 +1537,17 @@ def shared_outline_halo_gn():
     m2p = tree.nodes.new("GeometryNodeMeshToPoints")
     tree.links.new(join_src.outputs["Geometry"], m2p.inputs["Mesh"])
 
-    # Minkowski dilation: union of spheres of exact Radius = 外扩距离 -> watertight smooth outer shell!
+    # Minkowski dilation: union of spheres of exact Radius = 外扩距离 -> watertight uniform quad shell!
     p2v = tree.nodes.new("GeometryNodePointsToVolume")
     p2v.resolution_mode = "VOXEL_AMOUNT"
     tree.links.new(m2p.outputs["Points"], p2v.inputs["Points"])
     tree.links.new(gin.outputs["体素精度"], p2v.inputs["Voxel Amount"])
     tree.links.new(_gn_math(tree, "MAXIMUM", gin.outputs["外扩距离"], 0.02), p2v.inputs["Radius"])
 
+    # Adaptivity = 0.0 eliminates long stretched adaptive triangles that caused normal wobble!
     v2m = tree.nodes.new("GeometryNodeVolumeToMesh")
     v2m.inputs["Threshold"].default_value = 0.12
-    v2m.inputs["Adaptivity"].default_value = 0.24
+    v2m.inputs["Adaptivity"].default_value = 0.0
     tree.links.new(p2v.outputs["Volume"], v2m.inputs["Volume"])
 
     sm = tree.nodes.new("GeometryNodeSetShadeSmooth")
@@ -1542,20 +1555,74 @@ def shared_outline_halo_gn():
     tree.links.new(v2m.outputs["Mesh"], sm.inputs["Geometry"])
 
     pos = tree.nodes.new("GeometryNodeInputPosition")
-    blur = tree.nodes.new("GeometryNodeBlurAttribute")
-    blur.data_type = "FLOAT_VECTOR"
-    blur.inputs["Iterations"].default_value = 4
-    tree.links.new(pos.outputs["Position"], blur.inputs["Value"])
+    blur_p = tree.nodes.new("GeometryNodeBlurAttribute")
+    blur_p.data_type = "FLOAT_VECTOR"
+    blur_p.inputs["Iterations"].default_value = 8
+    blur_p.inputs["Weight"].default_value = 0.85
+    tree.links.new(pos.outputs["Position"], blur_p.inputs["Value"])
 
     sp = tree.nodes.new("GeometryNodeSetPosition")
     tree.links.new(sm.outputs["Geometry"], sp.inputs["Geometry"])
-    tree.links.new(blur.outputs["Value"], sp.inputs["Position"])
+    tree.links.new(blur_p.outputs["Value"], sp.inputs["Position"])
+
+    # Store heavily smoothed vertex normal (bh_smooth_n) so facing-ratio bands & concentric rings stay silky smooth!
+    nrm_in = tree.nodes.new("GeometryNodeInputNormal")
+    blur_n = tree.nodes.new("GeometryNodeBlurAttribute")
+    blur_n.data_type = "FLOAT_VECTOR"
+    blur_n.inputs["Iterations"].default_value = 10
+    blur_n.inputs["Weight"].default_value = 0.88
+    tree.links.new(nrm_in.outputs["Normal"], blur_n.inputs["Value"])
+    n_smooth = _gn_vec(tree, "NORMALIZE", blur_n.outputs["Value"])
+
+    st_n = tree.nodes.new("GeometryNodeStoreNamedAttribute")
+    st_n.domain = "POINT"
+    st_n.data_type = "FLOAT_VECTOR"
+    st_n.inputs["Name"].default_value = P.SMOOTH_NORMAL_ATTR
+    tree.links.new(sp.outputs["Geometry"], st_n.inputs["Geometry"])
+    tree.links.new(n_smooth, st_n.inputs["Value"])
+
+    # Store static convexity / outer-silhouette mask (bh_convex) so concave pockets & Torus inner hole stay dark!
+    blur_w = tree.nodes.new("GeometryNodeBlurAttribute")
+    blur_w.data_type = "FLOAT_VECTOR"
+    blur_w.inputs["Iterations"].default_value = 14
+    blur_w.inputs["Weight"].default_value = 0.88
+    tree.links.new(pos.outputs["Position"], blur_w.inputs["Value"])
+    dp = _gn_vec(tree, "SUBTRACT", pos.outputs["Position"], blur_w.outputs["Value"])
+    curv = _gn_math(tree, "DIVIDE", _gn_vec(tree, "DOT_PRODUCT", dp, n_smooth),
+                    _gn_math(tree, "MAXIMUM", gin.outputs["特征半径"], 0.05))
+    c_lap = _gn_smoothstep(tree, curv, 0.020, 0.046)
+
+    r_vec = _gn_vec(tree, "NORMALIZE", _gn_vec(tree, "SUBTRACT", pos.outputs["Position"], gin.outputs["包围中心"]))
+    rdot = _gn_vec(tree, "DOT_PRODUCT", n_smooth, r_vec)
+    c_out = _gn_smoothstep(tree, rdot, 0.05, 0.35)
+    convex = _gn_math(tree, "MULTIPLY", c_lap, c_out)
+
+    st_c = tree.nodes.new("GeometryNodeStoreNamedAttribute")
+    st_c.domain = "POINT"
+    st_c.data_type = "FLOAT"
+    st_c.inputs["Name"].default_value = P.CONVEX_ATTR
+    tree.links.new(st_n.outputs["Geometry"], st_c.inputs["Geometry"])
+    tree.links.new(convex, st_c.inputs["Value"])
 
     set_m = tree.nodes.new("GeometryNodeSetMaterial")
-    tree.links.new(sp.outputs["Geometry"], set_m.inputs["Geometry"])
+    tree.links.new(st_c.outputs["Geometry"], set_m.inputs["Geometry"])
     tree.links.new(gin.outputs["材质"], set_m.inputs["Material"])
     tree.links.new(set_m.outputs["Geometry"], gout.inputs["Geometry"])
     return tree
+
+
+def _sync_gn_vec(child, sock_name, vec):
+    changed = False
+    v3 = (float(vec[0]), float(vec[1]), float(vec[2]))
+    for mod in child.modifiers:
+        if mod.type == "NODES" and mod.node_group:
+            sid = _gn_socket_id(mod, sock_name)
+            if sid is not None:
+                cur = mod.get(sid)
+                if cur is None or any(abs(float(a) - float(b)) > 1e-4 for a, b in zip(cur, v3)):
+                    mod[sid] = v3
+                    changed = True
+    return changed
 
 
 def _set_gn_material(child, sock_name, mat):
@@ -1580,8 +1647,8 @@ def _set_gn_object(child, sock_name, target_obj):
     return changed
 
 
-def create_outline_halo(context, target_obj, collection=None):
-    """Create the live Minkowski-SDF outer halo shell helper for an outline-mode object."""
+def create_outline_halo(context, target_obj, collection=None, node_group_override=None):
+    """Create the live smooth outer halo shell helper for an outline-mode object (or analytic merge group)."""
     mesh = _dummy_mesh("黑洞 · 轮廓光环壳占位")
     obj = bpy.data.objects.new(f"黑洞 · 轮廓光环壳 · {target_obj.name}", mesh)
     (collection or context.collection).objects.link(obj)
@@ -1597,12 +1664,16 @@ def create_outline_halo(context, target_obj, collection=None):
     obj.visible_volume_scatter = False
 
     mod = obj.modifiers.new("轮廓光环壳", "NODES")
-    ng = shared_outline_halo_gn()
+    ng = node_group_override if node_group_override is not None else shared_outline_halo_gn()
     mod.node_group = ng
-    _set_gn_object(obj, "目标物体", target_obj)
     char_r = float(target_obj.get(P.OUTLINE_SIZE_ATTR, 0.8))
+    ctr = tuple(target_obj.get(P.OUTLINE_CENTER_ATTR, (0.0, 0.0, 0.0)))
+    if node_group_override is None:
+        _set_gn_object(obj, "目标物体", target_obj)
+        _sync_gn_float(obj, "体素精度", 32.0)
+        _sync_gn_float(obj, "特征半径", char_r)
+        _sync_gn_vec(obj, "包围中心", ctr)
     _sync_gn_float(obj, "外扩距离", char_r * 0.42)
-    _sync_gn_float(obj, "体素精度", 26.0)
     obj[P.BRIGHT] = float(target_obj.get(P.BRIGHT, 1.0))
     obj[P.RING_ANGLE] = float(target_obj.get(P.RING_ANGLE, P.DEFAULT_RING_ANGLE))
     obj[P.RING_THICKNESS] = float(target_obj.get(P.RING_THICKNESS, 1.0))
@@ -1654,7 +1725,9 @@ def sync_outline_halo(target_obj, gravity_on=False):
     if halo is None:
         return
     style_id = getattr(target_obj, "bh_ring_style", "SPLIT")
-    enabled = (style_id != "THIN_EDGE")
+    enabled = (style_id != "THIN_EDGE") and not (
+        target_obj.get(P.MERGE_GROUP_TAG) and not bool(getattr(target_obj, "bh_merge_enabled", True))
+    )
     dirty = _set_fx_enabled(halo, enabled)
     if not enabled:
         if dirty:
@@ -1671,10 +1744,16 @@ def sync_outline_halo(target_obj, gravity_on=False):
         "LAYERED": 0.72,
     }
     offset_val = char_r * reach_map.get(style_id, 0.44) * (thick ** 0.55)
-    vox_amt = 36.0 if target_obj.get(P.MERGE_GROUP_TAG) else 26.0
-    dirty |= _set_gn_object(halo, "目标物体", target_obj)
-    dirty |= _sync_gn_float(halo, "外扩距离", round(offset_val, 4))
-    dirty |= _sync_gn_float(halo, "体素精度", vox_amt)
+    ctr = tuple(target_obj.get(P.OUTLINE_CENTER_ATTR, (0.0, 0.0, 0.0)))
+    if target_obj.get(P.MERGE_GROUP_TAG):
+        dirty |= _sync_gn_float(halo, "融合程度", float(getattr(target_obj, "bh_merge_amount", 0.45)))
+        dirty |= _sync_gn_float(halo, "外扩距离", round(offset_val, 4))
+    else:
+        dirty |= _set_gn_object(halo, "目标物体", target_obj)
+        dirty |= _sync_gn_float(halo, "外扩距离", round(offset_val, 4))
+        dirty |= _sync_gn_float(halo, "体素精度", 32.0)
+        dirty |= _sync_gn_float(halo, "特征半径", char_r)
+        dirty |= _sync_gn_vec(halo, "包围中心", ctr)
 
     # Sync object attributes read by build_outline_halo_shader
     attr_pairs = [
