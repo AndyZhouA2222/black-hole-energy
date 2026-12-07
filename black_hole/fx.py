@@ -1,4 +1,4 @@
-"""Optional static/animated FX child objects for 黑洞能源 0.7.7:
+"""Optional static/animated FX child objects for 黑洞能源 0.7.8:
 体积雾, 闪光微尘, 碎石, 逸散粒子 — with 视口预览 (Is Viewport),
 分布方式 (环绕一圈 3D / 面向相机), and organic randomness + 随机种子."""
 import math
@@ -54,7 +54,7 @@ def _vec_close(a, b, eps=1e-5):
 # ---------------------------------------------------------------------------
 
 def shared_haze_material():
-    label = "黑洞 · 体积雾 0.7.7"
+    label = "黑洞 · 体积雾 0.7.8"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "haze":
         return original
@@ -568,7 +568,7 @@ def _build_spiral_points(tree, count, angle_sock, r_min, r_max, power_r, swirl_t
 # ---------------------------------------------------------------------------
 
 def shared_sparkles_material():
-    label = "黑洞 · 闪光微尘材质 0.7.7"
+    label = "黑洞 · 闪光微尘材质 0.7.8"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "sparkles":
         return original
@@ -601,7 +601,7 @@ def shared_sparkles_material():
 
 def shared_sparkles_gn(animated=False, layout_mode="AROUND"):
     ltag = "相机" if layout_mode == "CAMERA" else "环绕"
-    label = f"黑洞 · 闪光微尘 · {'动画' if animated else '静态'}·{ltag} 0.7.7"
+    label = f"黑洞 · 闪光微尘 · {'动画' if animated else '静态'}·{ltag} 0.7.8"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -678,7 +678,7 @@ def create_sparkles(context, sphere, collection=None):
 # ---------------------------------------------------------------------------
 
 def default_rock_material():
-    label = "黑洞 · 默认碎石 0.7.7"
+    label = "黑洞 · 默认碎石 0.7.8"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "default_rock":
         return original
@@ -746,7 +746,7 @@ def _rock_chunk_proto(tree):
 
 def shared_debris_gn(animated=False, layout_mode="AROUND"):
     ltag = "相机" if layout_mode == "CAMERA" else "环绕"
-    label = f"黑洞 · 碎石 · {'动画' if animated else '静态'}·{ltag} 0.7.7"
+    label = f"黑洞 · 碎石 · {'动画' if animated else '静态'}·{ltag} 0.7.8"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -1107,7 +1107,7 @@ def sync_fx_children(sphere, force_full=False, scene=None):
 # ---------------------------------------------------------------------------
 
 def shared_escape_hole_material():
-    label = "黑洞 · 逸散黑洞粒子材质 0.7.7"
+    label = "黑洞 · 逸散黑洞粒子材质 0.7.8"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "escape_hole":
         return original
@@ -1177,7 +1177,7 @@ def shared_escape_hole_material():
 
 
 def shared_escape_dot_material():
-    label = "黑洞 · 逸散发光粒子材质 0.7.7"
+    label = "黑洞 · 逸散发光粒子材质 0.7.8"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "escape_dot":
         return original
@@ -1319,7 +1319,7 @@ def _build_escape_cloud(tree, count_sock, r_min, r_max, power_r, seed_base,
 
 def shared_escape_gn(animated=False, layout_mode="AROUND"):
     ltag = "相机" if layout_mode == "CAMERA" else "环绕"
-    label = f"黑洞 · 逸散粒子 · {'动画' if animated else '静态'}·{ltag} 0.7.7"
+    label = f"黑洞 · 逸散粒子 · {'动画' if animated else '静态'}·{ltag} 0.7.8"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -1473,13 +1473,13 @@ def create_escape_particles(context, sphere, collection=None):
 
 
 # ---------------------------------------------------------------------------
-# 5. Outline-Mode Live Minkowski-SDF Halo Shell & Shape-Shaped Haze (0.7.7)
+# 5. Outline-Mode Live Minkowski-SDF Halo Shell & Shape-Shaped Haze (0.7.8)
 # ---------------------------------------------------------------------------
 
 def shared_outline_halo_gn():
     """Live low-poly smooth Minkowski-SDF offset shell (~600-900 verts) around any mesh/text/curve.
     Never self-intersects on concave (Torus), sharp (Cube), or thin (3D Text) shapes."""
-    label = "黑洞 · 轮廓光环壳 · 几何 0.7.7"
+    label = "黑洞 · 轮廓光环壳 · 几何 0.7.8"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -1685,6 +1685,7 @@ def sync_outline_halo(target_obj, gravity_on=False):
         (P.INNER_COL_ATTR, tuple(target_obj.get(P.INNER_COL_ATTR, (0.48, 0.18, 0.34, 1.0)))),
         (P.ARC_GAP_LEN_ATTR, float(target_obj.get(P.ARC_GAP_LEN_ATTR, 0.0))),
         (P.ARC_GAP_POS_ATTR, float(target_obj.get(P.ARC_GAP_POS_ATTR, P.DEFAULT_ARC_GAP_POS))),
+        (P.RAINBOW_RIM_ATTR, float(target_obj.get(P.RAINBOW_RIM_ATTR, 0.0))),
         (P.VAR_A_ATTR, tuple(target_obj.get(P.VAR_A_ATTR, (0.0, 1.0, 0.0)))),
         (P.VAR_B_ATTR, tuple(target_obj.get(P.VAR_B_ATTR, (0.0, 0.0, 0.0)))),
         (P.VAR_C_ATTR, tuple(target_obj.get(P.VAR_C_ATTR, (0.0, 0.0, 0.0)))),
@@ -1708,6 +1709,7 @@ def sync_outline_halo(target_obj, gravity_on=False):
         split_arcs=bool(getattr(target_obj, "bh_split_arcs", False)),
         arc_gap_on=(float(getattr(target_obj, "bh_arc_gap_len", 0.0)) > 1e-4),
         gravity_on=bool(gravity_on),
+        rainbow_on=(float(getattr(target_obj, "bh_rainbow_rim", 0.0)) > 1e-4),
     )
     dirty |= _set_gn_material(halo, "材质", mat)
     if halo.data:

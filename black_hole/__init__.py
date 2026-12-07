@@ -1,12 +1,13 @@
 """Camera-ray emission, single-pass Cycles deflection, per-hole deterministic variation (变化 / 换一个),
-camera-aware disc clearance, full shape-driven outline halo shells & FX, and collection management for 黑洞能源 0.7.7."""
+camera-aware disc clearance, full shape-driven outline halo shells & FX, rainbow rim accent (彩边强度),
+and collection management for 黑洞能源 0.7.8."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 7, 7),
+    "version": (0, 7, 8),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
-    "description": "高性能多预设黑洞、任意物体完整形状光环壳与全套粒子/体积雾特效、每洞独立变化与集合管理",
+    "description": "高性能多预设黑洞、任意物体完整形状光环壳、彩边强度、每洞独立变化与集合管理",
     "category": "Add Mesh",
 }
 
@@ -90,38 +91,40 @@ def _set_light_ui(obj, value):
         obj.update_tag()
 
 
-def is_outline_v077(obj):
+def is_outline_v078(obj):
     return bool(obj and obj.get(P.OUTLINE_TAG))
 
 
-def is_v077(obj):
+def is_v078(obj):
     return bool(obj and obj.get(VERSION_TAG) and not obj.get(P.OUTLINE_TAG))
 
 
 def sphere_for(obj):
-    if obj and (obj.get(ROLE) or obj.get("bh_role_076") or obj.get("bh_role_075") or obj.get("bh_role_074")
-                or obj.get("bh_role_073") or obj.get("bh_role_072") or obj.get("bh_role_071")
-                or obj.get("bh_role_070") or obj.get("bh_role_060") or obj.get("bh_role_050")
-                or obj.get("bh_role_040") or obj.get("bh_role_030")
+    if obj and (obj.get(ROLE) or obj.get("bh_role_077") or obj.get("bh_role_076") or obj.get("bh_role_075")
+                or obj.get("bh_role_074") or obj.get("bh_role_073") or obj.get("bh_role_072")
+                or obj.get("bh_role_071") or obj.get("bh_role_070") or obj.get("bh_role_060")
+                or obj.get("bh_role_050") or obj.get("bh_role_040") or obj.get("bh_role_030")
                 or (obj.type == "LIGHT" and obj.get(TAG))):
         obj = obj.parent
-    if obj and is_outline_v077(obj):
+    if obj and is_outline_v078(obj):
         return obj
     return obj if obj and obj.type == "MESH" and obj.get(TAG) else None
 
 
 # Aliases for script compatibility
-is_outline_v076 = is_outline_v077
-is_outline_v075 = is_outline_v077
-is_outline_v074 = is_outline_v077
-is_outline_v073 = is_outline_v077
-is_v076 = is_v077
-is_v075 = is_v077
-is_v074 = is_v077
-is_v073 = is_v077
-is_v072 = is_v077
-is_v071 = is_v077
-is_v070 = is_v077
+is_outline_v077 = is_outline_v078
+is_outline_v076 = is_outline_v078
+is_outline_v075 = is_outline_v078
+is_outline_v074 = is_outline_v078
+is_outline_v073 = is_outline_v078
+is_v077 = is_v078
+is_v076 = is_v078
+is_v075 = is_v078
+is_v074 = is_v078
+is_v073 = is_v078
+is_v072 = is_v078
+is_v071 = is_v078
+is_v070 = is_v078
 
 
 def _pick_fresh_variation(scene=None, exclude=None):
@@ -185,6 +188,7 @@ def _sync_common_shader_attrs(obj):
     dirty |= _set_attr_if_changed(obj, P.INNER_COL_ATTR, (float(ic[0]), float(ic[1]), float(ic[2]), 1.0))
     dirty |= _set_attr_if_changed(obj, P.CRYSTAL_ATTR, 1.0 if obj.bh_crystal else 0.0)
     dirty |= _set_attr_if_changed(obj, P.SPLIT_ARCS_ATTR, 1.0 if obj.bh_split_arcs else 0.0)
+    dirty |= _set_attr_if_changed(obj, P.RAINBOW_RIM_ATTR, float(obj.bh_rainbow_rim))
     dirty |= _set_attr_if_changed(obj, P.SURF_TYPE_ATTR, P.SURFACE_TO_INDEX.get(obj.bh_surface_type, 0.0))
     dirty |= _set_attr_if_changed(obj, P.SURF_STRENGTH_ATTR, float(obj.bh_surface_strength))
     sc = obj.bh_surface_color
@@ -274,6 +278,7 @@ def sync_black_hole(obj, force_full=False):
         disturb=obj.bh_disturbance,
         gravity_on=gravity_on,
         light_on=light_on,
+        rainbow_on=(float(obj.bh_rainbow_rim) > 1e-4),
     )
     if obj.data:
         mats = obj.data.materials
@@ -321,6 +326,7 @@ def _on_preset_update(obj, context):
         obj.bh_glow_color = data["glow_color"]
         obj.bh_inner_color = data["inner_color"]
         obj.bh_split_arcs = data.get("split_arcs", False)
+        obj.bh_rainbow_rim = float(data.get("rainbow_rim", 0.0))
         obj.bh_crystal = data["crystal"]
         obj.bh_haze = data["haze"]
         obj.bh_sparkles = data["sparkles"]
@@ -532,6 +538,7 @@ class BLACKHOLE_OT_add(bpy.types.Operator):
             sphere.bh_glow_color = d["glow_color"]
             sphere.bh_inner_color = d["inner_color"]
             sphere.bh_split_arcs = d.get("split_arcs", False)
+            sphere.bh_rainbow_rim = float(d.get("rainbow_rim", P.DEFAULT_RAINBOW_RIM))
             sphere.bh_arc_gap_len = P.DEFAULT_ARC_GAP_LEN
             sphere.bh_arc_gap_pos = P.DEFAULT_ARC_GAP_POS
             sphere.bh_haze = d["haze"]
@@ -683,6 +690,7 @@ class BLACKHOLE_OT_apply_outline(bpy.types.Operator):
                 obj.bh_glow_color = (1.0, 0.12, 0.56)
                 obj.bh_inner_color = (0.48, 0.18, 0.34)
                 obj.bh_split_arcs = True
+                obj.bh_rainbow_rim = float(P.PRESET_DATA["ENERGY_DOME"].get("rainbow_rim", P.DEFAULT_RAINBOW_RIM))
                 obj.bh_arc_gap_len = P.DEFAULT_ARC_GAP_LEN
                 obj.bh_arc_gap_pos = P.DEFAULT_ARC_GAP_POS
                 obj.bh_crystal = False
@@ -920,6 +928,7 @@ class BLACKHOLE_PT_style_panel(bpy.types.Panel):
         arcs_col.enabled = bool(obj.bh_split_arcs)
         arcs_col.prop(obj, "bh_arc_gap_len", text="断口长度", slider=True)
         arcs_col.prop(obj, "bh_arc_gap_pos", text="断口位置", slider=True)
+        layout.prop(obj, "bh_rainbow_rim", text="彩边强度", slider=True)
 
         layout.separator()
         layout.prop(obj, "bh_color_scheme", text="配色")
@@ -1009,6 +1018,10 @@ _OBJECT_PROPS = (
     ("bh_split_arcs", lambda: BoolProperty(
         name="分色细弧", description="在光环外沿叠加贴合球面或轮廓的流色细弧",
         default=True, update=_on_param_update)),
+    ("bh_rainbow_rim", lambda: FloatProperty(
+        name="彩边强度",
+        description="在光环边缘叠加光谱彩虹描边与流色细弧的强度（自定义配色下同样保持光谱彩边点缀；设为 0 时完全跳过零开销）",
+        min=0.0, max=1.0, default=P.DEFAULT_RAINBOW_RIM, subtype="FACTOR", update=_on_param_update)),
     ("bh_arc_gap_len", lambda: FloatProperty(
         name="断口长度", description="细弧断开的角度范围（0° 为整圈闭合）",
         min=0.0, max=180.0, default=P.DEFAULT_ARC_GAP_LEN, update=_on_param_update)),

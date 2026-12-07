@@ -1,4 +1,4 @@
-"""Cycles ShaderNodeTree builders for 黑洞能源 0.7.7 (feature-pruned 2-slot lean graphs)."""
+"""Cycles ShaderNodeTree builders for 黑洞能源 0.7.8 (feature-pruned 2-slot lean graphs)."""
 import math
 import bpy
 from . import presets as P
@@ -238,11 +238,11 @@ def apply_spectral_hs(g, rgb, hue_shift, sat_scale):
 
 
 def shared_split_arcs_group(scheme_mode="SPECTRAL", gap_on=False):
-    """Lean scheme-specialized ShaderNodeTree for 分色细弧 (0.7.7).
+    """Lean scheme-specialized ShaderNodeTree for 分色细弧 (0.7.8).
     Only builds the active colour scheme (叠色 or 自定义), prunes gap trig when 断口长度 == 0."""
     is_custom = (scheme_mode == "CUSTOM")
     tag = ("自定义" if is_custom else "叠色") + ("·断口" if gap_on else "")
-    label = f"黑洞 · 分色细弧 · {tag} 0.7.7"
+    label = f"黑洞 · 分色细弧 · {tag} 0.7.8"
     existing = bpy.data.node_groups.get(label)
     if existing and existing.type == "SHADER":
         return existing
@@ -447,11 +447,79 @@ def shared_split_arcs_group(scheme_mode="SPECTRAL", gap_on=False):
     return tree
 
 
+def shared_rainbow_fringe_group():
+    """Shared lean spectral rainbow rim fringe (0.7.8):
+    Cyan/green/yellow on the inner lip (d < 0), pink/magenta/violet on the outer lip (d > 0),
+    with angular spectral flow shifted by 变化's 色相偏. Always spectral even in 自定义 mode!"""
+    label = "黑洞 · 彩虹描边层 0.7.8"
+    existing = bpy.data.node_groups.get(label)
+    if existing and existing.type == "SHADER":
+        return existing
+
+    tree = bpy.data.node_groups.new(label, "ShaderNodeTree")
+    def _in(name, stype, default=0.0):
+        s = tree.interface.new_socket(name=name, in_out="INPUT", socket_type=stype)
+        if hasattr(s, "default_value"):
+            s.default_value = default
+        return s
+
+    _in("径向距离", "NodeSocketFloat", 0.0)
+    _in("方位相", "NodeSocketFloat", 0.0)
+    _in("宽度", "NodeSocketFloat", 1.0)
+    _in("强度", "NodeSocketFloat", 0.35)
+    tree.interface.new_socket(name="虹边发光", in_out="OUTPUT", socket_type="NodeSocketColor")
+
+    g = Graph(tree)
+    m, v = g.scalar, g.vector
+    gin = g.node("NodeGroupInput", "彩边输入")
+    d_raw = gin.outputs["径向距离"]
+    u_ang = gin.outputs["方位相"]
+    width = m("MAXIMUM", gin.outputs["宽度"], 0.25)
+    strength = m("MAXIMUM", gin.outputs["强度"], 0.0)
+
+    d = m("DIVIDE", d_raw, width)
+    ang = m("MULTIPLY", u_ang, 2.0 * math.pi)
+    s_flow = m("ADD", 0.5, m("MULTIPLY", 0.5, m("SINE", ang)))
+    c_flow = m("ADD", 0.5, m("MULTIPLY", 0.5, m("COSINE", ang)))
+    mod_in = m("ADD", 0.72, m("MULTIPLY", 0.38, s_flow))
+    mod_out = m("ADD", 0.72, m("MULTIPLY", 0.38, c_flow))
+
+    # Crisp, non-overlapping spectral dispersion bands in the AgX/Filmic peak-chroma sweet spot!
+    # Spatially separated from the white-clipped rim core so colours stay vivid instead of clipping to white:
+    # Inner side (d < 0): electric cyan -> emerald green -> warm yellow
+    l_cyan = g.lobe(m("ADD", d, 0.036), 0.0085, "内青边")
+    l_grn = g.lobe(m("ADD", d, 0.020), 0.0068, "内绿黄边")
+    c_cyan = g.mix_vec(c_flow, (0.00, 0.88, 1.00), (0.02, 0.42, 1.00))
+    c_grn = g.mix_vec(s_flow, (0.04, 1.00, 0.14), (1.00, 0.82, 0.00))
+
+    # Outer side (d > 0): hot magenta/coral -> electric violet/cobalt
+    l_pink = g.lobe(m("SUBTRACT", d, 0.022), 0.0075, "外品红边")
+    l_vio = g.lobe(m("SUBTRACT", d, 0.040), 0.0105, "外紫边")
+    c_pink = g.mix_vec(s_flow, (1.00, 0.01, 0.44), (1.00, 0.22, 0.00))
+    c_vio = g.mix_vec(c_flow, (0.44, 0.02, 1.00), (0.00, 0.52, 1.00))
+
+    in_em = v("ADD", v("SCALE", c_cyan, m("MULTIPLY", 3.8, l_cyan)),
+                     v("SCALE", c_grn, m("MULTIPLY", 3.6, l_grn)))
+    out_em = v("ADD", v("SCALE", c_pink, m("MULTIPLY", 4.2, l_pink)),
+                      v("SCALE", c_vio, m("MULTIPLY", 3.6, l_vio)))
+    combined = v("ADD", v("SCALE", in_em, mod_in), v("SCALE", out_em, mod_out))
+    out_col = v("SCALE", combined, strength)
+
+    g.node("NodeGroupOutput", "彩边输出", [(0, out_col)])
+    return tree
+
+
+def _eval_rainbow_fringe(g, d_rad, u_ang, strength, width=1.0, label="彩虹描边"):
+    return g.node("ShaderNodeGroup", label, [
+        ("径向距离", d_rad), ("方位相", u_ang), ("宽度", width), ("强度", strength),
+    ], node_tree=shared_rainbow_fringe_group()).outputs["虹边发光"]
+
+
 def shared_crystal_facets_group(scheme_mode="SPECTRAL"):
-    """Lean scheme-specialized ShaderNodeTree for 晶体面 (0.7.7)."""
+    """Lean scheme-specialized ShaderNodeTree for 晶体面 (0.7.8)."""
     is_custom = (scheme_mode == "CUSTOM")
     tag = "自定义" if is_custom else "叠色"
-    label = f"黑洞 · 晶体面 · {tag} 0.7.7"
+    label = f"黑洞 · 晶体面 · {tag} 0.7.8"
     existing = bpy.data.node_groups.get(label)
     if existing and existing.type == "SHADER":
         return existing
@@ -558,10 +626,10 @@ def shared_crystal_facets_group(scheme_mode="SPECTRAL"):
 
 
 def shared_surface_fx_group(surf_type="CONTOUR", surface_image=None):
-    """Mode-specialized ShaderNodeTree for 表面效果 (CONTOUR / TEXTURE / LASER) in 0.7.7.
+    """Mode-specialized ShaderNodeTree for 表面效果 (CONTOUR / TEXTURE / LASER) in 0.7.8.
     Never evaluates 3x 3D Noise when TEXTURE is active, and never exists in the shader when NONE."""
     img_name = surface_image.name if (surface_image is not None and surf_type in ("TEXTURE", "LASER")) else None
-    label = f"黑洞 · 表面效果 · {surf_type}" + (f" · {img_name}" if img_name else "") + " 0.7.7"
+    label = f"黑洞 · 表面效果 · {surf_type}" + (f" · {img_name}" if img_name else "") + " 0.7.8"
     existing = bpy.data.node_groups.get(label)
     if existing and existing.type == "SHADER":
         if surface_image is not None:
@@ -910,6 +978,13 @@ def style_multi_ring(g, ctx):
     r0_glow = g.lobe(m("SUBTRACT", r0_d, .016), .036, "内贴环厚晕")
     total = v("ADD", v("SCALE", r0_c, m("MULTIPLY", 18.0, r0_core)),
                      v("SCALE", r0_g, m("MULTIPLY", 5.2, r0_glow)))
+    rb_on = bool(ctx.get("rainbow_on"))
+    rb_str = ctx.get("rainbow_str")
+    u_rb = ctx.get("u_rb")
+    if rb_on:
+        # Place crisp spectral fringe hugging the inner dark-disc lip (b~0.994, pitch-black canvas -> vivid cyan/green!)
+        d_in_v = m("DIVIDE", m("SUBTRACT", b, 0.994), t)
+        total = v("ADD", total, _eval_rainbow_fringe(g, d_in_v, u_rb, m("MULTIPLY", rb_str, 1.85), 1.20, "多环内彩边"))
 
     front = m("ADD", .78, m("MULTIPLY", .44, align))
     hoops = [
@@ -918,7 +993,7 @@ def style_multi_ring(g, ctx):
         ("陀螺细环3", .096,  .034,  44.0, 1.275, 1.100, .0052, 11.5, (.92, 1.0, .88), (.10, .92, .68), p3, p4, p1),
     ]
     hoop_sum = None
-    for label, ox, oy, rot_deg, sx, sy, w_base, energy, sp_core, sp_glow, va, vb, vc in hoops:
+    for idx_h, (label, ox, oy, rot_deg, sx, sy, w_base, energy, sp_core, sp_glow, va, vb, vc) in enumerate(hoops):
         rad = m("ADD", math.radians(rot_deg), m("MULTIPLY", va, math.radians(28.0)))
         ca, sa = m("COSINE", rad), m("SINE", rad)
         ox_v = m("ADD", ox, m("MULTIPLY", vb, 0.036))
@@ -942,6 +1017,9 @@ def style_multi_ring(g, ctx):
         g_col = glow_col if is_custom else sp_glow
         hoop_em = v("ADD", v("SCALE", c_col, m("MULTIPLY", energy, c_lobe)),
                            v("SCALE", g_col, m("MULTIPLY", energy * .30, g_lobe)))
+        if rb_on and idx_h in (0, 2):
+            u_h = m("FRACT", m("ADD", u_rb, idx_h * 0.34))
+            hoop_em = v("ADD", hoop_em, _eval_rainbow_fringe(g, dist, u_h, m("MULTIPLY", rb_str, 1.80), 1.40, label + "彩边"))
         hoop_sum = hoop_em if hoop_sum is None else v("ADD", hoop_sum, hoop_em)
     total = v("ADD", total, v("SCALE", hoop_sum, front))
 
@@ -1041,6 +1119,19 @@ def style_accretion(g, ctx):
 
     total = v("ADD", total, v("SCALE", lo_col, m("MULTIPLY", m("ADD", m("MULTIPLY", bed, 1.9), m("MULTIPLY", out_halo, 1.45)), dir_boost)))
     total = v("ADD", total, v("SCALE", oe_col, m("MULTIPLY", m("MULTIPLY", outer_edge, dir_boost), 3.8)))
+
+    # 0.7.8 彩边强度: spectral rainbow fringe ONLY on the inner edge of the band & the outer rim (gold stays gold!)
+    if ctx.get("rainbow_on"):
+        rb_str = ctx["rainbow_str"]
+        u_rb = ctx["u_rb"]
+        # Inner edge sits strictly on the dark-disc / dark-moat boundary (zero bleed into the golden plasma!)
+        d_in_edge = m("DIVIDE", m("SUBTRACT", b, 0.992), t)
+        # Outer rim sits strictly outside the outer golden edge (u >= 1.04 -> dark/sky canvas, gold stays pure gold!)
+        d_out_edge = m("MULTIPLY", m("SUBTRACT", u, 1.04), 0.36)
+        rb_in = _eval_rainbow_fringe(g, d_in_edge, u_rb, m("MULTIPLY", rb_str, 1.45), 0.95, "吸积内缘彩边")
+        rb_out = _eval_rainbow_fringe(g, d_out_edge, m("FRACT", m("ADD", u_rb, 0.38)),
+                                      m("MULTIPLY", m("MULTIPLY", rb_str, 1.35), dir_boost), 1.15, "吸积外缘彩边")
+        total = v("ADD", total, v("ADD", rb_in, rb_out))
 
     cover = g.ramp(m("ADD", .5, m("MULTIPLY", m("SUBTRACT", b, 1.008), 64)), [(0, 1), (1, 0)], "吸积暗盘")
     return dict(emission=total, cover=cover, base_r=1.02)
@@ -1227,6 +1318,19 @@ def style_concentric(g, ctx):
     tip_core_rad = g.lobe(m("SUBTRACT", be, m("SUBTRACT", glint_r, 0.025)), .022, "尖闪核径")
     total = v("ADD", total, v("SCALE", tip_core_c, m("MULTIPLY", m("MULTIPLY", tip_core_az, tip_core_rad), 7.8)))
 
+    # 0.7.8 彩边强度: thin-film spectral fringe on concentric ring edges, strongest on inner bright ring & wing tips!
+    # Uses 2 lean group calls (inner bright ring + outer concentric ring) to keep SVM stack well below 170!
+    if ctx.get("rainbow_on"):
+        rb_str = ctx["rainbow_str"]
+        u_rb = ctx["u_rb"]
+        tip_boost = m("ADD", 1.0, m("MULTIPLY", 1.95, m("MULTIPLY", g.lobe(glint_cross, 0.11, "翼尖彩边角"),
+                                                        g.lobe(m("SUBTRACT", be, glint_r), 0.18, "翼尖彩边径"))))
+        rb_in_out = _eval_rainbow_fringe(g, m("SUBTRACT", be, r_wedge_out), u_rb,
+                                         m("MULTIPLY", m("MULTIPLY", rb_str, 1.75), tip_boost), 1.55, "同心内环彩边")
+        rb_outer = _eval_rainbow_fringe(g, m("SUBTRACT", be, r_out_ring), m("FRACT", m("ADD", u_rb, 0.45)),
+                                        m("MULTIPLY", rb_str, 1.35), 1.45, "同心外环彩边")
+        total = v("ADD", total, v("ADD", rb_in_out, rb_outer))
+
     shell_fade = g.ramp_range(b, 1.98, 2.16, [(1.98, 1.0), (2.16, 0.0)], "外缘平滑截断")
     return dict(emission=v("SCALE", total, shell_fade), cover=cover, base_r=1.02)
 
@@ -1243,7 +1347,7 @@ STYLE_BUILDERS = {
 
 def build_core_shader(g, style_id, scheme_mode="SPECTRAL", shell_role="CARRIER",
                       split_arcs=False, arc_gap_on=False, crystal=False, surf_type="NONE", surface_image=None,
-                      disturb="NONE", gravity_on=True, light_on=False):
+                      disturb="NONE", gravity_on=True, light_on=False, rainbow_on=False):
     """Build a lean, feature-pruned ShaderNodeTree for a single shell ('CARRIER' or 'CONTACT').
     Identical in viewport and final render (视口预览 only hides fog and lowers particle counts)."""
     m, v = g.scalar, g.vector
@@ -1298,6 +1402,14 @@ def build_core_shader(g, style_id, scheme_mode="SPECTRAL", shell_role="CARRIER",
     sep_ve = g.node("ShaderNodeSeparateXYZ", "变化E", [(0, var_e_v)])
     p4, rim_ph2, extra_phase = sep_ve.outputs["X"], sep_ve.outputs["Y"], sep_ve.outputs["Z"]
 
+    # 0.7.8 彩边强度: completely omitted from node tree when rainbow_on is False!
+    # On 能源穹顶 (SPLIT + SPECTRAL), the 0.7.7 spectral rim & arcs are preserved 100% unchanged at 彩边强度 = 1.0!
+    is_energy_dome_spec = (style_id == "SPLIT" and not is_custom)
+    eff_rb_layer = bool(rainbow_on) and not is_energy_dome_spec
+    rb_str = g.attribute(P.RAINBOW_RIM_ATTR) if (eff_rb_layer or (is_energy_dome_spec and split_arcs)) else None
+    u_rb = (m("FRACT", m("ADD", m("ADD", m("DIVIDE", m("ARCTAN2", ux, uy), 2.0 * math.pi), 0.5), arc_hue_phase))
+            if eff_rb_layer else None)
+
     ctx = dict(
         geo=geo, b=b, closest=closest, radial_dir=radial_dir,
         ux=ux, uy=uy, align=align, cross=cross, thickness=thickness,
@@ -1306,6 +1418,7 @@ def build_core_shader(g, style_id, scheme_mode="SPECTRAL", shell_role="CARRIER",
         arc_hue_phase=arc_hue_phase, p1=p1, p2=p2, p3=p3, p4=p4,
         var_c=var_c_v, lobe_ph=lobe_ph, spread_mul=spread_mul, bright_mul=bright_mul,
         rim_ph2=rim_ph2, extra_phase=extra_phase,
+        rainbow_on=eff_rb_layer, rainbow_str=rb_str, u_rb=u_rb,
     )
     res = STYLE_BUILDERS[style_id](g, ctx)
     combined = res["emission"]
@@ -1315,25 +1428,47 @@ def build_core_shader(g, style_id, scheme_mode="SPECTRAL", shell_role="CARRIER",
         cover = g.ramp(m("ADD", .5, m("MULTIPLY", m("SUBTRACT", b, P.CREST), 58)),
                        [(0, 1), (1, 0)], "外缘透射过渡")
 
-    # Optional 分色细弧 (completely omitted when OFF!)
-    if split_arcs:
+    # Generic spectral rim fringe for styles without custom edge placement (THIN_EDGE / LAYERED / SPLIT+CUSTOM)
+    if eff_rb_layer and style_id not in ("MULTI_RING", "ACCRETION", "CONCENTRIC"):
+        d_rb = m("DIVIDE", m("SUBTRACT", b, float(base_r)), m("MAXIMUM", thickness, 0.15))
+        combined = v("ADD", combined, _eval_rainbow_fringe(g, d_rb, u_rb, rb_str, 1.0, "主边彩虹描边"))
+
+    # Optional 分色细弧 (completely omitted when OFF; reused in SPECTRAL mode for 彩边强度 accent!)
+    if split_arcs or eff_rb_layer:
         obj_r_w = m("MAXIMUM", v("LENGTH", g.transform((1.0, 0.0, 0.0), "OBJECT", "WORLD", "VECTOR")), 1e-4)
         px_w = m("DIVIDE", m("MULTIPLY", lp.outputs["Ray Length"], 0.00145 * P.VISIBLE), obj_r_w)
-        arc_inputs = [
-            ("b", b), ("基半径", float(base_r)), ("ux", ux), ("uy", uy),
-            ("align", align), ("cross", cross), ("像素宽", px_w), ("厚度", thickness),
-            ("色相偏", arc_hue_phase), ("变化D", var_d_v), ("变化E", var_e_v),
-        ]
-        if arc_gap_on:
-            arc_inputs += [
-                ("断口长度", g.attribute(P.ARC_GAP_LEN_ATTR)),
-                ("断口位置", g.attribute(P.ARC_GAP_POS_ATTR)),
+        if split_arcs:
+            arc_inputs = [
+                ("b", b), ("基半径", float(base_r)), ("ux", ux), ("uy", uy),
+                ("align", align), ("cross", cross), ("像素宽", px_w), ("厚度", thickness),
+                ("色相偏", arc_hue_phase), ("变化D", var_d_v), ("变化E", var_e_v),
             ]
-        if is_custom:
-            arc_inputs += [("主色", main_col), ("辉光色", glow_col), ("内部色", inner_col)]
-        arcs_grp = g.node("ShaderNodeGroup", "分色细弧层", arc_inputs,
-                          node_tree=shared_split_arcs_group(scheme_mode, gap_on=arc_gap_on))
-        combined = v("ADD", combined, arcs_grp.outputs["发光"])
+            if arc_gap_on:
+                arc_inputs += [
+                    ("断口长度", g.attribute(P.ARC_GAP_LEN_ATTR)),
+                    ("断口位置", g.attribute(P.ARC_GAP_POS_ATTR)),
+                ]
+            if is_custom:
+                arc_inputs += [("主色", main_col), ("辉光色", glow_col), ("内部色", inner_col)]
+            arcs_grp = g.node("ShaderNodeGroup", "分色细弧层", arc_inputs,
+                              node_tree=shared_split_arcs_group(scheme_mode, gap_on=arc_gap_on))
+            arc_out = arcs_grp.outputs["发光"]
+            if is_energy_dome_spec:
+                arc_out = v("SCALE", arc_out, rb_str)
+            combined = v("ADD", combined, arc_out)
+        elif eff_rb_layer:
+            # Always use SPECTRAL split arcs even when scheme_mode == CUSTOM so rainbow stays rainbow!
+            arc_gain_map = {"MULTI_RING": 1.65, "ACCRETION": 0.95, "CONCENTRIC": 0.90}
+            arc_gain = arc_gain_map.get(style_id, 1.05)
+            arc_base_r = {"MULTI_RING": 1.22, "ACCRETION": 1.40, "CONCENTRIC": 1.32}.get(style_id, float(base_r))
+            rb_arc_inputs = [
+                ("b", b), ("基半径", arc_base_r), ("ux", ux), ("uy", uy),
+                ("align", align), ("cross", cross), ("像素宽", px_w), ("厚度", thickness),
+                ("色相偏", arc_hue_phase), ("变化D", var_d_v), ("变化E", var_e_v),
+            ]
+            rb_arcs = g.node("ShaderNodeGroup", "彩边分色细弧", rb_arc_inputs,
+                             node_tree=shared_split_arcs_group("SPECTRAL", gap_on=False))
+            combined = v("ADD", combined, v("SCALE", rb_arcs.outputs["发光"], m("MULTIPLY", rb_str, arc_gain)))
 
     # Subtle +-14 deg hue / +-10% saturation shift for 叠色 ONLY (custom colours stay exact!)
     if not is_custom:
@@ -1568,7 +1703,7 @@ def sync_light_colors(sphere):
 
 
 def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_on, crystal,
-                         surf_type, surface_image, disturb, gravity_on, light_on):
+                         surf_type, surface_image, disturb, gravity_on, light_on, rainbow_on=False):
     # Normalize unused flags so cache hits are maximized!
     eff_arcs = bool(split_arcs)
     eff_gap = bool(split_arcs and arc_gap_on)
@@ -1577,6 +1712,7 @@ def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_
     img_key = surface_image.name if (surface_image is not None and eff_surf in ("TEXTURE", "LASER")) else ""
     eff_dist = disturb if gravity_on else "NONE"
     eff_light = bool(light_on) if shell_role == "CONTACT" else False
+    eff_rb = bool(rainbow_on) and not (style_id == "SPLIT" and scheme_mode == "SPECTRAL")
 
     key_str = "|".join([
         style_id, scheme_mode, shell_role,
@@ -1585,6 +1721,7 @@ def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_
         eff_surf, img_key, eff_dist,
         "G1" if gravity_on else "G0",
         "L1" if eff_light else "L0",
+        "R1" if eff_rb else "R0",
     ])
     for mat in bpy.data.materials:
         if mat.library is None and mat.get(P.MATERIAL_KEY_TAG) == key_str:
@@ -1599,6 +1736,8 @@ def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_
         flags.append("自选")
     if eff_arcs:
         flags.append("细弧断口" if eff_gap else "细弧")
+    if eff_rb:
+        flags.append("彩边")
     if eff_cryst:
         flags.append("晶面")
     if eff_surf != "NONE":
@@ -1610,7 +1749,7 @@ def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_
     if eff_light:
         flags.append("接触光")
     suffix = ("·" + "+".join(flags)) if flags else ""
-    label = f"黑洞 · {style_label} · {shell_tag}{suffix} 0.7.7"
+    label = f"黑洞 · {style_label} · {shell_tag}{suffix} 0.7.8"
 
     tree = bpy.data.node_groups.new(label, "ShaderNodeTree")
     tree.interface.new_socket(name="表面", in_out="OUTPUT", socket_type="NodeSocketShader")
@@ -1619,7 +1758,7 @@ def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_
         g, style_id, scheme_mode=scheme_mode, shell_role=shell_role,
         split_arcs=eff_arcs, arc_gap_on=eff_gap, crystal=eff_cryst, surf_type=eff_surf,
         surface_image=surface_image, disturb=eff_dist,
-        gravity_on=gravity_on, light_on=eff_light,
+        gravity_on=gravity_on, light_on=eff_light, rainbow_on=eff_rb,
     ))])
 
     mat = bpy.data.materials.new(label)
@@ -1641,15 +1780,15 @@ def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_
 
 def shared_core_materials(style_id, scheme_mode="SPECTRAL", split_arcs=False, arc_gap_on=False,
                           crystal=False, surf_type="NONE", surface_image=None, disturb="NONE",
-                          gravity_on=True, light_on=False):
+                          gravity_on=True, light_on=False, rainbow_on=False):
     """Return (mat_carrier_slot0, mat_contact_slot1) for the 2-shell core mesh."""
     mat_car = _make_shell_material(
         style_id, scheme_mode, "CARRIER", split_arcs, arc_gap_on, crystal,
-        surf_type, surface_image, disturb, gravity_on, False,
+        surf_type, surface_image, disturb, gravity_on, False, rainbow_on=rainbow_on,
     )
     mat_con = _make_shell_material(
         style_id, scheme_mode, "CONTACT", split_arcs, arc_gap_on, crystal,
-        surf_type, surface_image, disturb, gravity_on, light_on,
+        surf_type, surface_image, disturb, gravity_on, light_on, rainbow_on=rainbow_on,
     )
     return mat_car, mat_con
 
@@ -1664,7 +1803,7 @@ def shared_core_material(style_id, surface_image=None):
 
 def shared_lens_material():
     """Minimal viewport-guide material (黑洞 · 引力壳 is hide_render=True)."""
-    label = "黑洞 · 引力壳 0.7.7"
+    label = "黑洞 · 引力壳 0.7.8"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "lens":
         return original
@@ -1686,14 +1825,14 @@ def shared_lens_material():
 
 
 # ---------------------------------------------------------------------------
-# Arbitrary-mesh Outline Mode shader (0.7.7: all 6 preset styles mapped to
+# Arbitrary-mesh Outline Mode shader (0.7.8: all 6 preset styles mapped to
 # silhouette equivalents + clean object-space 等高线/贴图/镭射 & 3D 晶体面!)
 # ---------------------------------------------------------------------------
 
 def shared_outline_crystal_group(scheme_mode="SPECTRAL"):
     """Clean 3D object-space Voronoi crystal facets for arbitrary outline meshes (scale-invariant)."""
     is_custom = (scheme_mode == "CUSTOM")
-    label = f"黑洞 · 轮廓晶体面 · {'自选' if is_custom else '叠色'} 0.7.7"
+    label = f"黑洞 · 轮廓晶体面 · {'自选' if is_custom else '叠色'} 0.7.8"
     existing = bpy.data.node_groups.get(label)
     if existing and existing.type == "SHADER":
         return existing
@@ -1777,7 +1916,7 @@ def shared_outline_surface_fx_group(surf_type="CONTOUR", surface_image=None):
     Uses true tangent-plane finite differences (no spherical normalization!) so lines stay
     crisp and glowing on the dark body across Suzanne, Torus, flat Cube, and 3D Text."""
     img_name = surface_image.name if (surface_image is not None and surf_type in ("TEXTURE", "LASER")) else None
-    label = f"黑洞 · 轮廓表面效果 · {surf_type}" + (f" · {img_name}" if img_name else "") + " 0.7.7"
+    label = f"黑洞 · 轮廓表面效果 · {surf_type}" + (f" · {img_name}" if img_name else "") + " 0.7.8"
     existing = bpy.data.node_groups.get(label)
     if existing and existing.type == "SHADER":
         if surface_image is not None:
@@ -2340,7 +2479,7 @@ def shared_outline_material(style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs
     if eff_surf != "NONE":
         flags.append(eff_surf)
     suffix = ("·" + "+".join(flags)) if flags else ""
-    label = f"黑洞 · 轮廓 · {style_label}{suffix} 0.7.7"
+    label = f"黑洞 · 轮廓 · {style_label}{suffix} 0.7.8"
 
     tree = bpy.data.node_groups.new(label, "ShaderNodeTree")
     tree.interface.new_socket(name="表面", in_out="OUTPUT", socket_type="NodeSocketShader")
@@ -2368,14 +2507,14 @@ def shared_outline_material(style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs
 
 
 # ---------------------------------------------------------------------------
-# Arbitrary-mesh Outline Mode Outer Halo Shell Shader (0.7.7):
+# Arbitrary-mesh Outline Mode Outer Halo Shell Shader (0.7.8):
 # Renders outer glow, 分色细弧, 多重细环, 吸积光带, 同心虹环, 层叠光晕
 # OUTSIDE the object's silhouette on a low-poly Minkowski-SDF halo shell,
 # reusing the sphere style builders & shared_split_arcs_group!
 # ---------------------------------------------------------------------------
 
 def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
-                              split_arcs=True, arc_gap_on=False, gravity_on=False):
+                              split_arcs=True, arc_gap_on=False, gravity_on=False, rainbow_on=False):
     """Additive transparent emission (plus optional gentle gravity refraction) on the outer halo shell."""
     m, v = g.scalar, g.vector
     is_custom = (scheme_mode == "CUSTOM")
@@ -2457,6 +2596,12 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
     sep_ve = g.node("ShaderNodeSeparateXYZ", "外壳变化E", [(0, var_e_v)])
     p4, rim_ph2, extra_phase = sep_ve.outputs["X"], sep_ve.outputs["Y"], sep_ve.outputs["Z"]
 
+    is_energy_dome_spec = (style_id == "SPLIT" and not is_custom)
+    eff_rb_layer = bool(rainbow_on) and not is_energy_dome_spec
+    rb_str = g.attribute(P.RAINBOW_RIM_ATTR) if (eff_rb_layer or (is_energy_dome_spec and split_arcs)) else None
+    u_rb = (m("FRACT", m("ADD", m("ADD", m("DIVIDE", m("ARCTAN2", ux, uy), 2.0 * math.pi), 0.5), arc_hue_phase))
+            if eff_rb_layer else None)
+
     ctx = dict(
         geo=geo, b=b_eff, closest=radial_dir, radial_dir=radial_dir,
         ux=ux, uy=uy, align=align, cross=cross, thickness=thickness,
@@ -2465,6 +2610,7 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
         arc_hue_phase=arc_hue_phase, p1=p1, p2=p2, p3=p3, p4=p4,
         var_c=var_c_v, lobe_ph=lobe_ph, spread_mul=spread_mul, bright_mul=bright_mul,
         rim_ph2=rim_ph2, extra_phase=extra_phase,
+        rainbow_on=eff_rb_layer, rainbow_str=rb_str, u_rb=u_rb,
     )
 
     if style_id == "LAYERED":
@@ -2498,7 +2644,7 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
             ("轮廓细环3", 1.30, 0.082,  1.40, 0.009, 10.5, (.92, 1.0, .88), (.10, .92, .68), p3, m("MULTIPLY", lobe_ph, -1.3)),
         ]
         em_col = None
-        for hlbl, r_base, wob_amp, ph0, wb, eng, sp_c, sp_g, pv, vph in hoop_specs:
+        for idx_h, (hlbl, r_base, wob_amp, ph0, wb, eng, sp_c, sp_g, pv, vph) in enumerate(hoop_specs):
             # Tilted / offset distance along the silhouette contour -> genuinely 3D-tilted rings following the shape!
             r_target = m("ADD", m("ADD", r_base, m("MULTIPLY", pv, 0.045)),
                          m("MULTIPLY", m("MULTIPLY", wob_amp, t_off),
@@ -2510,6 +2656,9 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
             gc = glow_col if is_custom else sp_g
             he = v("ADD", v("SCALE", cc, m("MULTIPLY", eng, cl)),
                           v("SCALE", gc, m("MULTIPLY", eng * 0.34, gl)))
+            if eff_rb_layer and idx_h in (0, 2):
+                u_h = m("FRACT", m("ADD", u_rb, idx_h * 0.34))
+                he = v("ADD", he, _eval_rainbow_fringe(g, d_h, u_h, m("MULTIPLY", rb_str, 1.95), 1.55, hlbl + "彩边"))
             em_col = he if em_col is None else v("ADD", em_col, he)
         aura = g.ramp_range(b_eff, 1.00, 1.56, [(1.00, 0.95), (1.16, 0.58), (1.36, 0.18), (1.56, 0.0)], "轮廓多环柔光")
         em_col = v("ADD", em_col, v("SCALE", a_col, m("MULTIPLY", aura, 3.2)))
@@ -2542,26 +2691,46 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
         em_col = v("ADD", em_col, v("SCALE", c_halo, m("MULTIPLY", 4.6, halo_w)))
         base_r = 1.06
 
-    # Optional 分色细弧 (exact shared_split_arcs_group fanning & merging parallel to the object's silhouette!)
-    if split_arcs:
+    if eff_rb_layer and style_id not in ("MULTI_RING", "ACCRETION", "CONCENTRIC"):
+        d_rb = m("DIVIDE", m("SUBTRACT", b_eff, float(base_r)), m("MAXIMUM", thickness, 0.15))
+        em_col = v("ADD", em_col, _eval_rainbow_fringe(g, d_rb, u_rb, rb_str, 1.15, "外壳主彩边"))
+
+    # Optional 分色细弧 (exact shared_split_arcs_group; reused in SPECTRAL mode for 彩边强度!)
+    if split_arcs or eff_rb_layer:
         sx_w = v("LENGTH", g.transform((1.0, 0.0, 0.0), "OBJECT", "WORLD", "VECTOR"))
         obj_r_w = m("MAXIMUM", m("MULTIPLY", char_local, sx_w), 1e-4)
         px_w = m("DIVIDE", m("MULTIPLY", lp.outputs["Ray Length"], 0.00145 * P.VISIBLE), obj_r_w)
-        arc_inputs = [
-            ("b", b_eff), ("基半径", float(base_r)), ("ux", ux), ("uy", uy),
-            ("align", align), ("cross", cross), ("像素宽", px_w), ("厚度", thickness),
-            ("色相偏", arc_hue_phase), ("变化D", var_d_v), ("变化E", var_e_v),
-        ]
-        if arc_gap_on:
-            arc_inputs += [
-                ("断口长度", g.attribute(P.ARC_GAP_LEN_ATTR)),
-                ("断口位置", g.attribute(P.ARC_GAP_POS_ATTR)),
+        if split_arcs:
+            arc_inputs = [
+                ("b", b_eff), ("基半径", float(base_r)), ("ux", ux), ("uy", uy),
+                ("align", align), ("cross", cross), ("像素宽", px_w), ("厚度", thickness),
+                ("色相偏", arc_hue_phase), ("变化D", var_d_v), ("变化E", var_e_v),
             ]
-        if is_custom:
-            arc_inputs += [("主色", main_col), ("辉光色", glow_col), ("内部色", inner_col)]
-        arcs_grp = g.node("ShaderNodeGroup", "外壳分色细弧", arc_inputs,
-                          node_tree=shared_split_arcs_group(scheme_mode, gap_on=arc_gap_on))
-        em_col = v("ADD", em_col, arcs_grp.outputs["发光"])
+            if arc_gap_on:
+                arc_inputs += [
+                    ("断口长度", g.attribute(P.ARC_GAP_LEN_ATTR)),
+                    ("断口位置", g.attribute(P.ARC_GAP_POS_ATTR)),
+                ]
+            if is_custom:
+                arc_inputs += [("主色", main_col), ("辉光色", glow_col), ("内部色", inner_col)]
+            arcs_grp = g.node("ShaderNodeGroup", "外壳分色细弧", arc_inputs,
+                              node_tree=shared_split_arcs_group(scheme_mode, gap_on=arc_gap_on))
+            arc_out = arcs_grp.outputs["发光"]
+            if is_energy_dome_spec:
+                arc_out = v("SCALE", arc_out, rb_str)
+            em_col = v("ADD", em_col, arc_out)
+        elif eff_rb_layer:
+            arc_gain_map = {"MULTI_RING": 1.65, "ACCRETION": 0.95, "CONCENTRIC": 0.90}
+            arc_gain = arc_gain_map.get(style_id, 1.05)
+            arc_base_r = {"MULTI_RING": 1.22, "ACCRETION": 1.40, "CONCENTRIC": 1.32}.get(style_id, float(base_r))
+            rb_arc_inputs = [
+                ("b", b_eff), ("基半径", arc_base_r), ("ux", ux), ("uy", uy),
+                ("align", align), ("cross", cross), ("像素宽", px_w), ("厚度", thickness),
+                ("色相偏", arc_hue_phase), ("变化D", var_d_v), ("变化E", var_e_v),
+            ]
+            rb_arcs = g.node("ShaderNodeGroup", "外壳彩边细弧", rb_arc_inputs,
+                             node_tree=shared_split_arcs_group("SPECTRAL", gap_on=False))
+            em_col = v("ADD", em_col, v("SCALE", rb_arcs.outputs["发光"], m("MULTIPLY", rb_str, arc_gain)))
 
     if not is_custom:
         em_col = apply_spectral_hs(g, em_col, hue_shift_spec, sat_scale_spec)
@@ -2598,15 +2767,17 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
 
 
 def shared_outline_halo_material(style_id="SPLIT", scheme_mode="SPECTRAL",
-                                 split_arcs=True, arc_gap_on=False, gravity_on=False):
+                                 split_arcs=True, arc_gap_on=False, gravity_on=False, rainbow_on=False):
     """Return cached lean outer halo shell material for an outline-mode object."""
     eff_arcs = bool(split_arcs)
     eff_gap = bool(split_arcs and arc_gap_on)
     eff_grav = bool(gravity_on)
+    eff_rb = bool(rainbow_on) and not (style_id == "SPLIT" and scheme_mode == "SPECTRAL")
     key_str = "|".join([
         "OUTLINE_HALO", style_id, scheme_mode,
         ("AG" if eff_gap else "A1") if eff_arcs else "A0",
         "G1" if eff_grav else "G0",
+        "R1" if eff_rb else "R0",
     ])
     for mat in bpy.data.materials:
         if mat.library is None and mat.get(P.MATERIAL_KEY_TAG) == key_str:
@@ -2618,17 +2789,19 @@ def shared_outline_halo_material(style_id="SPLIT", scheme_mode="SPECTRAL",
         flags.append("自选")
     if eff_arcs:
         flags.append("细弧断口" if eff_gap else "细弧")
+    if eff_rb:
+        flags.append("彩边")
     if eff_grav:
         flags.append("引力")
     suffix = ("·" + "+".join(flags)) if flags else ""
-    label = f"黑洞 · 轮廓外壳 · {style_label}{suffix} 0.7.7"
+    label = f"黑洞 · 轮廓外壳 · {style_label}{suffix} 0.7.8"
 
     tree = bpy.data.node_groups.new(label, "ShaderNodeTree")
     tree.interface.new_socket(name="表面", in_out="OUTPUT", socket_type="NodeSocketShader")
     g = Graph(tree)
     g.node("NodeGroupOutput", "表面", [(0, build_outline_halo_shader(
         g, style_id=style_id, scheme_mode=scheme_mode,
-        split_arcs=eff_arcs, arc_gap_on=eff_gap, gravity_on=eff_grav,
+        split_arcs=eff_arcs, arc_gap_on=eff_gap, gravity_on=eff_grav, rainbow_on=eff_rb,
     ))])
 
     mat = bpy.data.materials.new(label)

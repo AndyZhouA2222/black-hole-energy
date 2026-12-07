@@ -1,4 +1,4 @@
-"""Collection organization for 黑洞能源 0.7.7 (Addition F).
+"""Collection organization for 黑洞能源 0.7.8 (Addition F).
 - Top collection: '黑洞' under scene.collection (created on demand, deleted when empty).
 - Each spherical black hole gets its own child collection (e.g. '黑洞 · 01') holding
   the sphere + all helper children (lens, light, haze, sparkles, debris, escape).

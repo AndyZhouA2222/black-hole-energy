@@ -1,4 +1,4 @@
-"""Constants, enums, deterministic variation hash, and presets for 黑洞能源 0.7.7."""
+"""Constants, enums, deterministic variation hash, and presets for 黑洞能源 0.7.8."""
 import colorsys
 import math
 
@@ -25,21 +25,23 @@ IOR = 1.6
 BASE_WATTS = 320.0
 
 TAG = "black_hole_010"
-ROLE = "bh_role_077"
-VERSION_TAG = "bh_v077"
-OUTLINE_TAG = "bh_outline_077"
+ROLE = "bh_role_078"
+VERSION_TAG = "bh_v078"
+OUTLINE_TAG = "bh_outline_078"
 OUTLINE_SIZE_ATTR = "bh_outline_size"
 OUTLINE_CENTER_ATTR = "bh_outline_ctr"
-OUTLINE_ORIG_MATS_TAG = "bh_orig_mats_077"
-OUTLINE_ORIG_VIS_TAG = "bh_orig_vis_077"
+OUTLINE_ORIG_MATS_TAG = "bh_orig_mats_078"
+OUTLINE_ORIG_VIS_TAG = "bh_orig_vis_078"
 COLLECTION_ROOT_NAME = "黑洞"
-COLLECTION_ROOT_TAG = "bh_root_col_077"
-COLLECTION_OWNER_TAG = "bh_col_owner_077"
-COLLECTION_NAME_TAG = "bh_col_name_077"
-MATERIAL_TAG = "black_hole_optics_077"
-MATERIAL_STYLE_TAG = "bh_style_077"
-MATERIAL_KEY_TAG = "bh_mat_key_077"
-ANGLE_AUTO_VAL_TAG = "bh_angle_auto_077"
+COLLECTION_ROOT_TAG = "bh_root_col_078"
+COLLECTION_OWNER_TAG = "bh_col_owner_078"
+COLLECTION_NAME_TAG = "bh_col_name_078"
+MATERIAL_TAG = "black_hole_optics_078"
+MATERIAL_STYLE_TAG = "bh_style_078"
+MATERIAL_KEY_TAG = "bh_mat_key_078"
+ANGLE_AUTO_VAL_TAG = "bh_angle_auto_078"
+RAINBOW_RIM_ATTR = "bh_rainbow_rim"
+DEFAULT_RAINBOW_RIM = 1.0
 
 # Variation shader attributes (3-float signed Vectors computed deterministically from bh_variation seed, zero shader rebuild!)
 VAR_A_ATTR = "bh_var_a"  # (hue_shift_spec, sat_scale_spec, arc_hue_phase)
@@ -131,6 +133,7 @@ PRESET_DATA = {
         glow_color=(1.0, 0.12, 0.56),
         inner_color=(0.48, 0.18, 0.34),
         split_arcs=True,
+        rainbow_rim=1.0,
         haze=False,
         sparkles=False,
         crystal=False,
@@ -144,6 +147,7 @@ PRESET_DATA = {
         glow_color=(0.44, 0.10, 1.0),
         inner_color=(0.14, 0.04, 0.30),
         split_arcs=False,
+        rainbow_rim=0.35,
         haze=True,
         sparkles=True,
         crystal=False,
@@ -158,6 +162,7 @@ PRESET_DATA = {
         glow_color=(1.0, 0.30, 0.04),
         inner_color=(0.24, 0.08, 0.02),
         split_arcs=False,
+        rainbow_rim=0.30,
         haze=False,
         sparkles=False,
         crystal=False,
@@ -171,6 +176,7 @@ PRESET_DATA = {
         glow_color=(0.48, 0.20, 1.0),
         inner_color=(0.04, 0.02, 0.10),
         split_arcs=False,
+        rainbow_rim=0.0,
         haze=False,
         sparkles=False,
         crystal=False,
@@ -184,6 +190,7 @@ PRESET_DATA = {
         glow_color=(0.74, 0.80, 1.0),
         inner_color=(0.12, 0.12, 0.15),
         split_arcs=False,
+        rainbow_rim=0.40,
         haze=False,
         sparkles=False,
         crystal=False,
@@ -197,6 +204,7 @@ PRESET_DATA = {
         glow_color=(0.92, 0.10, 0.14),
         inner_color=(0.12, 0.18, 0.34),
         split_arcs=False,
+        rainbow_rim=0.0,
         haze=False,
         sparkles=False,
         crystal=False,
