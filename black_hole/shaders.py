@@ -3393,11 +3393,12 @@ def build_outline_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs
 
     total_em_col = v("ADD", v("SCALE", rim_em, m("MULTIPLY", brightness, body_convex_gate)), interior_em)
     em_sh = g.shader("Emission", "轮廓黑洞发光", total_em_col, 1.0)
-    p_cam = g.transform(p_obj, "OBJECT", "CAMERA", "VECTOR")
-    coords = g.node("ShaderNodeSeparateXYZ", "轮廓星点坐标", [(0, p_cam)]).outputs
-    rim_stars = m("ADD", 0.065, m("MULTIPLY", 0.85, g.smootherstep_inv(rim_u, 0.10, 0.55)))
-    stars = _star_points_shader(g, coords["X"], coords["Y"], var_c_v, rim_stars)
-    em_sh = g.shader("AddShader", "轮廓与星点", em_sh, stars)
+    if not use_smooth_attr:
+        p_cam = g.transform(p_obj, "OBJECT", "CAMERA", "VECTOR")
+        coords = g.node("ShaderNodeSeparateXYZ", "轮廓星点坐标", [(0, p_cam)]).outputs
+        rim_stars = m("ADD", 0.065, m("MULTIPLY", 0.85, g.smootherstep_inv(rim_u, 0.10, 0.55)))
+        stars = _star_points_shader(g, coords["X"], coords["Y"], var_c_v, rim_stars)
+        em_sh = g.shader("AddShader", "轮廓与星点", em_sh, stars)
     front_sh = g.shader("AddShader", "轮廓本体叠加", body_trans, em_sh)
 
     # Backfaces and secondary occluded interior faces pass straight through cleanly (concave/thin safe!)
@@ -3431,6 +3432,8 @@ def shared_outline_material(style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs
     ])
     if eff_stars:
         key_str += f"|STARS084|NEB:{neb_img.name}"
+    if eff_sm:
+        key_str += "|MERGE089"
     for mat in bpy.data.materials:
         if mat.library is None and mat.get(P.MATERIAL_KEY_TAG) == key_str:
             if surface_image is not None and eff_surf in ("TEXTURE", "LASER"):
@@ -3490,9 +3493,75 @@ def shared_outline_material(style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs
 # reusing the sphere style builders & shared_split_arcs_group!
 # ---------------------------------------------------------------------------
 
+def merge_distance(g, count, position, ray=None, projected_only=False):
+    """LSE field in visible-radius units, sampled near its minimum along the
+    current ray for surface effects and directly in 3D for fog.
+    """
+    m, v = g.scalar, g.vector
+    radius = m("MAXIMUM", g.attribute(P.OUTLINE_SIZE_ATTR), 0.02)
+    inv_r = m("DIVIDE", 1.0, radius)
+    softness = m("MAXIMUM", m("ADD", 0.04, m("MULTIPLY", g.attribute(P.MERGE_BLEND), 0.58)),
+                 m("MULTIPLY", 0.01, inv_r))
+    inv_neg_s = m("DIVIDE", -1.0, softness)
+
+    def member(index):
+        center = g.attribute(f"{P.MERGE_FIELD}_c{index}", "Vector")
+        member_r = g.attribute(f"{P.MERGE_FIELD}_r{index}")
+        return center, member_r
+
+    def weight(length, member_r):
+        d = m("MULTIPLY", m("SUBTRACT", length, member_r), inv_r)
+        exponent = m("MINIMUM", m("MAXIMUM", m("MULTIPLY", d, inv_neg_s), -60.0), 60.0)
+        return m("EXPONENT", exponent)
+
+    if ray is not None:
+        # A weighted tangent plane is exact for a side view with coplanar
+        # centres; resampling the 3D field avoids summing circles at different depths.
+        depth_sum, weights, best_depth, best_weight = 0.0, 0.0, 0.0, 0.0
+        for index in range(count):
+            center, member_r = member(index)
+            delta = v("SUBTRACT", center, position)
+            depth = v("DOT_PRODUCT", delta, ray)
+            projected = v("SUBTRACT", delta, v("SCALE", ray, depth))
+            w = weight(v("LENGTH", projected), member_r)
+            weights = m("ADD", weights, w)
+            if not projected_only:
+                depth_sum = m("ADD", depth_sum, m("MULTIPLY", depth, w))
+                closer = m("GREATER_THAN", w, best_weight)
+                best_depth = m("ADD", best_depth, m("MULTIPLY", closer, m("SUBTRACT", depth, best_depth)))
+                best_weight = m("MAXIMUM", best_weight, w)
+        if projected_only:
+            return m("MULTIPLY", m("MULTIPLY", -1.0, softness),
+                     m("LOGARITHM", m("MAXIMUM", weights, 1e-26), math.e))
+        depth = m("DIVIDE", depth_sum, m("MAXIMUM", weights, 1e-26))
+        shift = m("SUBTRACT", depth, best_depth)
+        # A view down the line of members can have separate minima along one
+        # ray. Keep the local tangent sample when the weighted plane strays.
+        depth = m("ADD", best_depth, m("MULTIPLY", shift, g.smootherstep_inv(
+            m("MULTIPLY", m("ABSOLUTE", shift), inv_r), 0.45, 0.95)))
+        position = v("ADD", position, v("SCALE", ray, depth))
+
+    weights, grad = 0.0, (0.0, 0.0, 0.0)
+    for index in range(count):
+        center, member_r = member(index)
+        delta = v("SUBTRACT", position, center)
+        length = v("LENGTH", delta)
+        w = weight(length, member_r)
+        weights = m("ADD", weights, w)
+        if ray is not None:
+            grad = v("ADD", grad, v("SCALE", delta, m("DIVIDE", w, m("MAXIMUM", length, 1e-5))))
+    safe_weight = m("MAXIMUM", weights, 1e-26)
+    distance = m("MULTIPLY", m("MULTIPLY", -1.0, softness), m("LOGARITHM", safe_weight, math.e))
+    if ray is None:
+        return distance
+    transverse = v("SUBTRACT", grad, v("SCALE", ray, v("DOT_PRODUCT", grad, ray)))
+    slope = m("DIVIDE", v("LENGTH", transverse), safe_weight)
+    return m("DIVIDE", distance, m("MAXIMUM", slope, 0.65))
+
+
 def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
                               split_arcs=True, arc_gap_on=False, gravity_on=False, rainbow_on=False,
-                              filament_on=False, starfield_on=False, nebula_image=None):
+                              filament_on=False, starfield_on=False, nebula_image=None, merge_count=0):
     """Additive transparent emission (plus optional gentle gravity refraction) on the outer halo shell."""
     m, v = g.scalar, g.vector
     is_custom = (scheme_mode == "CUSTOM")
@@ -3539,22 +3608,40 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
         b_span = 0.52
         in_lo, in_w = 0.52, 0.16
 
-    u_out = g.clamp01(m("DIVIDE", m("SUBTRACT", sin_t, sin_lo), 1.0 - sin_lo))
-    b_eff = m("ADD", 1.0, m("MULTIPLY", u_out, b_span))
-
-    # Smooth outer fade + inner guard + convexity gate (keeps concave crotches & Torus inner hole 100% dark!)
-    in_gate = g.smoothstep01(m("DIVIDE", m("SUBTRACT", sin_t, in_lo), in_w))
-    out_gate = g.smoothstep01(m("DIVIDE", m("SUBTRACT", 1.0, sin_t), 0.050))
-    shell_gate = m("MULTIPLY", m("MULTIPLY", in_gate, out_gate), convex_gate)
+    if merge_count:
+        distance = merge_distance(g, merge_count, geo.outputs["Position"], i_w)
+        b_eff = m("ADD", 1.0, distance)
+        in_gate = g.smoothstep01(distance, -0.004, 0.024)
+        scale = m("MAXIMUM", 1.0, g.attribute(P.FILAMENT_REACH_ATTR)) if filament_on else 1.0
+        out_gate = g.smootherstep_inv(m("DIVIDE", distance, scale), b_span * 1.12, b_span * 1.50)
+        shell_gate = m("MULTIPLY", in_gate, out_gate)
+    else:
+        u_out = g.clamp01(m("DIVIDE", m("SUBTRACT", sin_t, sin_lo), 1.0 - sin_lo))
+        b_eff = m("ADD", 1.0, m("MULTIPLY", u_out, b_span))
+        in_gate = g.smoothstep01(m("DIVIDE", m("SUBTRACT", sin_t, in_lo), in_w))
+        out_gate = g.smoothstep01(m("DIVIDE", m("SUBTRACT", 1.0, sin_t), 0.050))
+        shell_gate = m("MULTIPLY", m("MULTIPLY", in_gate, out_gate), convex_gate)
 
     # Normalized object-space center & steady picture-space orthonormal frame around the silhouette
     char_local = m("MAXIMUM", g.attribute(P.OUTLINE_SIZE_ATTR), 1e-4)
     bbox_ctr = g.attribute(P.OUTLINE_CENTER_ATTR, "Vector")
     world_ctr = g.transform(bbox_ctr, "OBJECT", "WORLD", "POINT")
     rel_w = v("SUBTRACT", geo.outputs["Position"], world_ctr)
-    rel_cam = v("NORMALIZE", g.transform(rel_w, "WORLD", "CAMERA", "VECTOR"))
-    n_cam = v("NORMALIZE", g.transform(n_w, "WORLD", "CAMERA", "VECTOR"))
-    dir_cam = v("NORMALIZE", v("ADD", v("SCALE", rel_cam, 0.80), v("SCALE", n_cam, 0.20)))
+    if merge_count:
+        # Compress the long axis of the projected group before measuring phase.
+        # The phase winds once around the group and never switches member angles.
+        rel_plane = v("MULTIPLY", g.transform(rel_w, "WORLD", "CAMERA", "VECTOR"), (1.0, 1.0, 0.0))
+        span_plane = v("MULTIPLY", g.transform(g.attribute(P.MERGE_SPAN, "Vector"),
+                                             "WORLD", "CAMERA", "VECTOR"), (1.0, 1.0, 0.0))
+        axis = v("NORMALIZE", span_plane)
+        stretch = m("DIVIDE", v("LENGTH", span_plane),
+                    m("ADD", char_local, v("LENGTH", span_plane)))
+        dir_cam = v("SUBTRACT", rel_plane, v("SCALE", axis, m("MULTIPLY", stretch,
+                                                           v("DOT_PRODUCT", rel_plane, axis))))
+    else:
+        rel_cam = v("NORMALIZE", g.transform(rel_w, "WORLD", "CAMERA", "VECTOR"))
+        n_cam = v("NORMALIZE", g.transform(n_w, "WORLD", "CAMERA", "VECTOR"))
+        dir_cam = v("NORMALIZE", v("ADD", v("SCALE", rel_cam, 0.80), v("SCALE", n_cam, 0.20)))
     sep_dc = g.node("ShaderNodeSeparateXYZ", "外壳方位", [(0, dir_cam)])
     rx, ry = sep_dc.outputs["X"], sep_dc.outputs["Y"]
     rlen = m("MAXIMUM", m("SQRT", m("ADD", m("MULTIPLY", rx, rx), m("MULTIPLY", ry, ry))), 1e-5)
@@ -3568,7 +3655,8 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
 
     # Normalized object-space direction for 4D orbital noise in ACCRETION / LAYERED
     local = g.transform(geo.outputs["Position"], "WORLD", "OBJECT")
-    radial_dir = v("NORMALIZE", v("SCALE", v("SUBTRACT", local, bbox_ctr), m("DIVIDE", 1.0, char_local)))
+    radial_dir = (v("NORMALIZE", dir_cam) if merge_count else
+                  v("NORMALIZE", v("SCALE", v("SUBTRACT", local, bbox_ctr), m("DIVIDE", 1.0, char_local))))
 
     main_col = g.attribute(P.MAIN_COL_ATTR, "Color") if is_custom else None
     glow_col = g.attribute(P.GLOW_COL_ATTR, "Color") if is_custom else None
@@ -3613,11 +3701,11 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
     if filament_on:
         ctx["filament_strength"] = g.attribute(P.FILAMENT_ATTR)
         ctx["filament_reach"] = g.attribute(P.FILAMENT_REACH_ATTR)
-        ctx["filament_height"] = ndotv
+        ctx["filament_height"] = distance if merge_count else ndotv
     if starfield_on:
         ctx["starfield_strength"] = g.attribute(P.STARFIELD_ATTR)
 
-    if style_id == "THIN_EDGE" and (filament_on or starfield_on):
+    if style_id == "THIN_EDGE" and (filament_on or starfield_on or merge_count):
         # Thin-edge outline draws its rim and optional arcs on the core.
         em_col = None
         base_r = 1.02
@@ -3638,7 +3726,7 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
         t = m("MAXIMUM", thickness, 0.20)
         t_off = m("MINIMUM", t, 1.8)
         if is_custom:
-            c_hot = hot_core_color(g, main_col, 0.62)
+            c_hot = hot_core_color(g, main_col, 0.34 if merge_count else 0.62)
             c0 = g.mix_vec(0.35, c_hot, (0.68, 0.96, 1.0))
             a_col = glow_col
         else:
@@ -3658,10 +3746,13 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
                          m("MULTIPLY", m("MULTIPLY", wob_amp, t_off),
                            m("SINE", m("ADD", m("ADD", m("MULTIPLY", theta_rel, 2.0), ph0), vph))))
             d_h = m("DIVIDE", m("SUBTRACT", b_eff, r_target), t)
-            cl = g.lobe(d_h, wb, hlbl + "芯")
-            gl = g.lobe(d_h, wb * 4.2, hlbl + "晕")
-            cc = c_hot if is_custom else sp_c
+            cl = g.lobe(d_h, wb * (0.72 if merge_count else 1.0), hlbl + "芯")
+            gl = g.lobe(d_h, wb * (2.8 if merge_count else 4.2), hlbl + "晕")
+            cc = (g.mix_vec(0.18 + idx_h * 0.15, c_hot, glow_col) if merge_count and is_custom
+                  else c_hot if is_custom else sp_c)
             gc = glow_col if is_custom else sp_g
+            if merge_count:
+                eng *= 0.58 if idx_h == 0 else 0.42
             he = v("ADD", v("SCALE", cc, m("MULTIPLY", eng, cl)),
                           v("SCALE", gc, m("MULTIPLY", eng * 0.34, gl)))
             if eff_rb_layer and idx_h in (0, 2):
@@ -3669,7 +3760,7 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
                 he = v("ADD", he, _eval_rainbow_fringe(g, d_h, u_h, m("MULTIPLY", rb_str, 1.95), 1.55, hlbl + "彩边"))
             em_col = he if em_col is None else v("ADD", em_col, he)
         aura = g.ramp_range(b_eff, 1.00, 1.56, [(1.00, 0.95), (1.16, 0.58), (1.36, 0.18), (1.56, 0.0)], "轮廓多环柔光")
-        em_col = v("ADD", em_col, v("SCALE", a_col, m("MULTIPLY", aura, 3.2)))
+        em_col = v("ADD", em_col, v("SCALE", a_col, m("MULTIPLY", aura, 1.0 if merge_count else 3.2)))
         base_r = 1.05
     else:
         # SPLIT (能源穹顶 / 分色光环): vivid magenta/spectral main outer glow hugging silhouette
@@ -3750,7 +3841,7 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
     trans = g.shader("BsdfTransparent", "外壳全透")
 
     # Optional gentle shape-aware gravity refraction outside the silhouette (zero seam bell falloff!)
-    if gravity_on:
+    if gravity_on and not merge_count:
         grav = g.attribute(P.GRAVITY)
         bell = m("MULTIPLY", m("MULTIPLY", 4.0, u_out), m("SUBTRACT", 1.0, u_out))
         bend_ang = m("MULTIPLY", m("MULTIPLY", grav, 0.085), m("MULTIPLY", bell, shell_gate))
@@ -3779,6 +3870,8 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
             filament = apply_spectral_hs(g, filament, hue_shift_spec, sat_scale_spec)
         filament_sh = g.shader("Emission", "外扩光丝发光", v("SCALE", filament, shell_gain), 1.0)
         band_hi = root + reach * (1.00 if style_id == "CONCENTRIC" else 1.15)
+        if merge_count and filament_on and style_id != "CONCENTRIC":
+            band_hi = m("ADD", root, m("MULTIPLY", reach * 1.15, m("MAXIMUM", 1.0, ctx["filament_reach"])))
         band = m("MULTIPLY", m("GREATER_THAN", b_eff, root), m("LESS_THAN", b_eff, band_hi))
         visible = m("MULTIPLY", band, m("GREATER_THAN", shell_gate, 0.0))
         if use_outline_backing:
@@ -3793,6 +3886,10 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
             em_sh = filament_sh if em_sh is None else g.shader("AddShader", "光环与外扩光丝", em_sh, filament_sh)
 
     back_sh = base_pass if em_sh is None else g.shader("AddShader", "外壳透明叠加", base_pass, em_sh)
+    if merge_count:
+        stars = _star_points_shader(g, m("MULTIPLY", ux, b_eff), m("MULTIPLY", uy, b_eff), var_c_v,
+                                    m("MULTIPLY", shell_gate, g.smoothstep01(distance, 0.04, 0.16)))
+        back_sh = g.shader("AddShader", "融合外沿星点", back_sh, stars)
     # Draw ONLY on the BACK face of the halo shell when Transparent Depth < 1.5!
     # Unoccluded outer rays pass only through halo front (TD == 1 < 1.5 -> illuminated!).
     # Rays passing through a translucent dark core have TD >= 2 -> ZERO halo bleed inside the dark core!
@@ -3802,9 +3899,9 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
 
 def shared_outline_halo_material(style_id="SPLIT", scheme_mode="SPECTRAL",
                                  split_arcs=True, arc_gap_on=False, gravity_on=False, rainbow_on=False,
-                                 filament_on=False, starfield_on=False, nebula_image=None):
+                                 filament_on=False, starfield_on=False, nebula_image=None, merge_count=0):
     """Return cached lean outer halo shell material for an outline-mode object."""
-    filament_only = (bool(filament_on) or bool(starfield_on)) and style_id == "THIN_EDGE"
+    filament_only = (bool(filament_on) or bool(starfield_on) or bool(merge_count)) and style_id == "THIN_EDGE"
     eff_arcs = bool(split_arcs) and not filament_only
     eff_gap = bool(eff_arcs and arc_gap_on)
     eff_grav = bool(gravity_on)
@@ -3822,6 +3919,8 @@ def shared_outline_halo_material(style_id="SPLIT", scheme_mode="SPECTRAL",
         key_str += "|FILAMENT084"
     if eff_stars:
         key_str += "|STARS084"
+    if merge_count:
+        key_str += f"|MERGE089:{merge_count}"
     if neb_img is not None:
         key_str += f"|NEB:{neb_img.name}"
     for mat in bpy.data.materials:
@@ -3854,7 +3953,7 @@ def shared_outline_halo_material(style_id="SPLIT", scheme_mode="SPECTRAL",
     g.node("NodeGroupOutput", "表面", [(0, build_outline_halo_shader(
         g, style_id=style_id, scheme_mode=scheme_mode,
         split_arcs=eff_arcs, arc_gap_on=eff_gap, gravity_on=eff_grav, rainbow_on=eff_rb,
-        filament_on=eff_fil, starfield_on=eff_stars, nebula_image=neb_img,
+        filament_on=eff_fil, starfield_on=eff_stars, nebula_image=neb_img, merge_count=merge_count,
     ))])
 
     mat = bpy.data.materials.new(label)

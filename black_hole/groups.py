@@ -35,6 +35,13 @@ MEMBER_IDS = "bh_merge_member_ids"
 COPY_CORE = "copy_core"
 VISIBLE_SPACING = "bh_visible_spacing_086"
 PREVIEW_PARTICLE_LIMIT = 1
+MERGE_FX_PROPS = ("bh_haze", "bh_sparkles", "bh_debris", "bh_escape_particles")
+MERGE_FX_ROLES = ("haze", "sparkles", "debris", "escape")
+MERGE_FIELD_MEMBERS = "bh_merge_field_members"
+
+
+def merge_active(group):
+    return group.bh_merge_enabled and group.bh_merge_amount > 0.0
 
 
 def get_source_sphere(ctrl_obj, scene=None):
@@ -155,6 +162,8 @@ def build_merge_sdf_gn(group_name, member_objs, scale_source_obj=None, is_halo=F
     ng_name = f"黑洞 · {suffix} · {group_name}"
     tree = bpy.data.node_groups.new(ng_name, "GeometryNodeTree")
     tree[COL.SUPPORT_ID] = True
+    if is_halo:
+        tree[P.MERGE_FIELD] = True
     tree.interface.new_socket(name="Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
     s_blend = tree.interface.new_socket(name="融合程度", in_out="INPUT", socket_type="NodeSocketFloat")
     s_blend.default_value = 0.45
@@ -207,17 +216,18 @@ def build_merge_sdf_gn(group_name, member_objs, scale_source_obj=None, is_halo=F
         r_sum = _gn_m(tree, "ADD", r_sum, r_i)
     r_avg = _gn_m(tree, "DIVIDE", r_sum, float(n_mem))
 
-    # Smooth-min softness s = r_avg * (0.04 + 0.58 * 融合程度) (+ gentle smoothing margin on halo shell)
+    # Adding the same offset to all radii translates the same 3D isovalue.
     blend_cl = _gn_m(tree, "MINIMUM", _gn_m(tree, "MAXIMUM", gin.outputs["融合程度"], 0.0), 1.0)
     s_core = _gn_m(tree, "MAXIMUM", _gn_m(tree, "MULTIPLY", r_avg, _gn_m(tree, "ADD", 0.04, _gn_m(tree, "MULTIPLY", blend_cl, 0.58))), 0.01)
-    s_val = _gn_m(tree, "ADD", s_core, _gn_m(tree, "MULTIPLY", off_sock, 0.25)) if is_halo else s_core
+    s_val = s_core
 
     # VolumeCube density field (-sdf)
     sdf_v, _, _, _ = _eval_lse_sdf_and_grad(tree, pos, ctrs, eff_rads, s_val)
     density = _gn_m(tree, "MULTIPLY", sdf_v, -1.0)
 
     # Live bounding box for VolumeCube covering all members + neck margin
-    pad_s = _gn_m(tree, "ADD", _gn_m(tree, "MULTIPLY", s_val, 1.35), _gn_m(tree, "MULTIPLY", r_avg, 0.22))
+    pad_s = _gn_m(tree, "ADD", _gn_m(tree, "MULTIPLY", s_val, max(1.35, math.log(n_mem))),
+                  _gn_m(tree, "MULTIPLY", r_avg, 0.22))
     bb_min = None
     bb_max = None
     for ctr, r_i in zip(ctrs, eff_rads):
@@ -257,6 +267,14 @@ def build_merge_sdf_gn(group_name, member_objs, scale_source_obj=None, is_halo=F
     v2m.inputs["Threshold"].default_value = 0.0
     v2m.inputs["Adaptivity"].default_value = 0.0
     tree.links.new(vc.outputs["Volume"], v2m.inputs["Volume"])
+
+    if is_halo:
+        # Only the bound is meshed. Cycles evaluates the band on the ray itself.
+        set_m = tree.nodes.new("GeometryNodeSetMaterial")
+        tree.links.new(v2m.outputs["Mesh"], set_m.inputs["Geometry"])
+        tree.links.new(gin.outputs["材质"], set_m.inputs["Material"])
+        tree.links.new(set_m.outputs["Geometry"], gout.inputs["Geometry"])
+        return tree
 
     sm = tree.nodes.new("GeometryNodeSetShadeSmooth")
     sm.inputs["Shade Smooth"].default_value = True
@@ -312,53 +330,236 @@ def build_merge_sdf_gn(group_name, member_objs, scale_source_obj=None, is_halo=F
 
 
 def _set_member_cores_hidden(members, hidden):
-    """Hide/show member sphere cores and their lens shells while keeping lights, fog & particles visible!"""
+    """Suppress member optics for the fused state and remember each helper's visibility."""
     seen = set()
     for mob in members:
         if mob is None or mob.name in seen:
             continue
         seen.add(mob.name)
         if mob.get(P.ARRAY_COPY_TAG) is not None:
-            for child in mob.children:
-                if child.get(P.ROLE) == COPY_CORE:
-                    FX._set_fx_enabled(child, not hidden)
-                    for guide in child.children:
-                        if guide.get(P.ROLE) == FX.SOLID_GUIDE and guide.hide_viewport != hidden:
-                            guide.hide_viewport = hidden
+            cores = [child for child in mob.children if child.get(P.ROLE) == COPY_CORE]
+        elif mob.get(P.VERSION_TAG) and not mob.get(P.OUTLINE_TAG):
+            cores = [mob]
+        else:
             continue
-        if not (mob.get(P.VERSION_TAG) and not mob.get(P.OUTLINE_TAG)):
-            continue
-        if mob.hide_viewport != hidden:
-            mob.hide_viewport = hidden
-        if mob.hide_render != hidden:
-            mob.hide_render = hidden
-        for ch in mob.children:
-            if ch.get(P.ROLE) == FX.SOLID_GUIDE and ch.hide_viewport != hidden:
-                ch.hide_viewport = hidden
-            if ch.get(P.ROLE) == "lens":
-                hide_lens = hidden or float(mob.get(P.GRAVITY, P.DEFAULT_GRAVITY)) <= 0.0
-                if ch.hide_viewport != hide_lens:
-                    ch.hide_viewport = hide_lens
+        for core in cores:
+            if core.hide_viewport != hidden:
+                core.hide_viewport = hidden
+            if core.hide_render != hidden:
+                core.hide_render = hidden
+            for child in core.children:
+                role = child.get(P.ROLE)
+                if role == FX.SOLID_GUIDE:
+                    if child.hide_viewport != hidden:
+                        child.hide_viewport = hidden
+                elif role in MERGE_FX_ROLES:
+                    saved = child.get(P.MERGE_SUPPRESSED_FX)
+                    if hidden and saved is None:
+                        desired = (int(child.hide_render), int(child.hide_viewport))
+                        child[P.MERGE_SUPPRESSED_FX] = desired
+                        FX._set_fx_enabled(child, not desired[0], bool(desired[1]))
+                    elif not hidden and saved is not None:
+                        hide_render, hide_viewport = saved[:]
+                        del child[P.MERGE_SUPPRESSED_FX]
+                        FX._set_fx_enabled(child, not hide_render, bool(hide_viewport))
+                elif role == "lens" and bool(child.get(P.MERGE_SUPPRESSED_FX)) != hidden:
+                    if hidden:
+                        child[P.MERGE_SUPPRESSED_FX] = True
+                        child.driver_remove("hide_viewport")
+                        child.hide_viewport = True
+                    else:
+                        del child[P.MERGE_SUPPRESSED_FX]
+                        source = mob if core == mob else get_source_sphere(mob.parent)
+                        if source is not None:
+                            S.drive(child, "hide_viewport", source, "g <= 0", g=f'["{P.GRAVITY}"]')
 
 
 def _merge_member_stats(members, scale_src=None):
-    """Return (avg_radius, mean_center) of member objects in world space."""
+    """Return average visible radius and mean centre in world space."""
     rad_fac = P.RIM_RADIUS
     rs = []
     cs = []
-    src_r = abs(scale_src.scale.x) * rad_fac if scale_src is not None else None
+    src_r = scale_src.matrix_world.to_3x3().col[0].length * rad_fac if scale_src is not None else None
     for mob in members:
         loc = mob.matrix_world.translation
         cs.append(loc.copy())
         if src_r is not None and mob.get(P.ARRAY_COPY_TAG) is not None:
-            rs.append(max(src_r * abs(mob.scale.x), 0.05))
+            rs.append(max(src_r * mob.matrix_world.to_3x3().col[0].length, 0.02))
         else:
-            rs.append(max(abs(mob.scale.x) * rad_fac, 0.05))
+            rs.append(max(mob.matrix_world.to_3x3().col[0].length * rad_fac, 0.02))
     if not rs:
         return 0.75, (0.0, 0.0, 0.0)
     r_avg = sum(rs) / len(rs)
     ctr = sum(cs, Vector((0.0, 0.0, 0.0))) / len(cs)
     return float(r_avg), (float(ctr.x), float(ctr.y), float(ctr.z))
+
+
+def _bind_merge_field(helper, group, members, scale_src):
+    """Expose the live GN sphere inputs to Cycles without rebuilding a material on transforms."""
+    signature = json.dumps([COL.identity(member) for member in members])
+    if helper.get(MERGE_FIELD_MEMBERS) == signature:
+        return
+    previous_count = int(helper.get(P.MERGE_FIELD, 0))
+    for index in range(previous_count):
+        for kind in ("c", "r"):
+            key = f"{P.MERGE_FIELD}_{kind}{index}"
+            helper.driver_remove(f'["{key}"]')
+            if key in helper:
+                del helper[key]
+
+    def transform_variable(driver, name, obj, channel):
+        var = driver.variables.new()
+        var.name = name
+        var.type = "TRANSFORMS"
+        var.targets[0].id = obj
+        var.targets[0].transform_space = "WORLD_SPACE"
+        var.targets[0].transform_type = channel
+
+    for index, member in enumerate(members):
+        center_key = f"{P.MERGE_FIELD}_c{index}"
+        helper[center_key] = tuple(member.matrix_world.translation)
+        for axis, channel in enumerate(("LOC_X", "LOC_Y", "LOC_Z")):
+            driver = helper.driver_add(f'["{center_key}"]', axis).driver
+            transform_variable(driver, "c", member, channel)
+            driver.expression = "c"
+
+        radius_key = f"{P.MERGE_FIELD}_r{index}"
+        helper[radius_key] = 0.8
+        driver = helper.driver_add(f'["{radius_key}"]').driver
+        transform_variable(driver, "r", member, "SCALE_X")
+        expression = f"max(abs(r)*{P.RIM_RADIUS},0.02)"
+        if scale_src is not None and member.get(P.ARRAY_COPY_TAG) is not None:
+            transform_variable(driver, "s", scale_src, "SCALE_X")
+            expression = f"max(abs(r*s)*{P.RIM_RADIUS},0.02)"
+        driver.expression = expression
+
+    helper[P.MERGE_BLEND] = group.bh_merge_amount
+    S.drive(helper, f'["{P.MERGE_BLEND}"]', group, "b", b="bh_merge_amount")
+    helper[P.MERGE_FIELD] = len(members)
+    helper[MERGE_FIELD_MEMBERS] = signature
+
+
+def _sync_merge_frame(group, members, scale_src):
+    radius, center = _merge_member_stats(members, scale_src)
+    local_center = group.matrix_world.inverted_safe() @ Vector(center)
+    positions = [member.matrix_world.translation for member in members]
+    span = max((b - a for i, a in enumerate(positions) for b in positions[i+1:]),
+               key=lambda delta: delta.length_squared, default=Vector()) * 0.5
+    if span.length_squared > 1e-8:
+        axis = span.normalized()
+        width = max((pos - Vector(center)).cross(axis).length for pos in positions)
+        span = axis * max(0.0, span.length - width)
+    dirty = False
+    for key, value in ((P.OUTLINE_SIZE_ATTR, radius), (P.OUTLINE_CENTER_ATTR, tuple(local_center)),
+                       (P.MERGE_SPAN, tuple(span))):
+        current = group.get(key)
+        changed = (not FX._vec_close(current, value) if isinstance(value, tuple)
+                   else current is None or abs(current - value) > 1e-5)
+        if changed:
+            group[key] = value
+            dirty = True
+    if dirty:
+        group.update_tag()
+    return dirty
+
+
+def _prepare_merge_halo(group, halo, members, scale_src):
+    mod = next((mod for mod in halo.modifiers if mod.type == "NODES"), None)
+    if mod is None:
+        mod = halo.modifiers.new("黑洞外壳", "NODES")
+    old = mod.node_group
+    if not old or not old.get(P.MERGE_FIELD):
+        mod.node_group = build_merge_sdf_gn(group.name, members, scale_src, is_halo=True)
+        if old and old.users == 0:
+            bpy.data.node_groups.remove(old)
+    _bind_merge_field(halo, group, members, scale_src)
+
+
+def _copy_merge_fx_settings(group, first, members):
+    for prop in MERGE_FX_PROPS:
+        # Older merge optics left these on the members. Collect the visible layers
+        # into the group while retaining effect settings from the first member.
+        group[prop] = bool(getattr(group, prop) or any(
+            getattr(member, prop) for member in members if member.get(P.VERSION_TAG)))
+    for prop in ("bh_escape_amount", "bh_particle_anim", "bh_particle_time", "bh_particle_seed"):
+        if prop not in group:
+            group[prop] = getattr(first, prop)
+    if "bh_particle_layout" not in group:
+        # Enum RNA storage is its integer value.
+        layouts = group.bl_rna.properties["bh_particle_layout"].enum_items
+        group["bh_particle_layout"] = layouts[first.bh_particle_layout].value
+    group[P.MERGE_FIELD] = True
+    if group.bh_debris_material is None and first.bh_debris_material is not None:
+        group.bh_debris_material = first.bh_debris_material
+
+
+def sync_merge_fx(group, force_full=False, scene=None):
+    scene = scene or bpy.context.scene
+    col = COL.get_owned_collection(scene, group)
+    members = get_merge_members(group, scene)
+    if col is None or not members:
+        return
+    scale_src = get_source_sphere(group, scene)
+    first = next((member for member in members if member.get(P.VERSION_TAG)), scale_src)
+    if not group.get(P.MERGE_FIELD) and first is not None:
+        _copy_merge_fx_settings(group, first, members)
+    children = {obj.get(P.ROLE): obj for obj in group.children}
+    active = merge_active(group)
+    radius = float(group.get(P.OUTLINE_SIZE_ATTR, 0.8))
+    local_center = tuple(group.get(P.OUTLINE_CENTER_ATTR, (0.0, 0.0, 0.0)))
+    active_children = []
+    for role, prop, create in zip(MERGE_FX_ROLES, MERGE_FX_PROPS,
+                                  (FX.create_haze, FX.create_sparkles, FX.create_debris, FX.create_escape_particles)):
+        child = children.get(role)
+        enabled = active and getattr(group, prop)
+        if not enabled:
+            if child is not None:
+                FX._set_fx_enabled(child, False)
+            continue
+        if child is None:
+            child = create(bpy.context, group, collection=col)
+            COL.mark_helpers(col, group, [child])
+        if role == "haze":
+            mod = child.modifiers.get("融合体积雾")
+            if mod is None:
+                mod = child.modifiers.new("融合体积雾", "NODES")
+            if not mod.node_group or child.get(MERGE_FIELD_MEMBERS) != group.get(MEMBER_IDS):
+                old = mod.node_group
+                mod.node_group = build_merge_sdf_gn(group.name + " · 雾", members, scale_src, is_halo=True)
+                if old and old.users == 0:
+                    bpy.data.node_groups.remove(old)
+            _bind_merge_field(child, group, members, scale_src)
+            dirty = FX._sync_gn_float(child, "融合程度", group.bh_merge_amount)
+            dirty |= FX._sync_gn_float(child, "外扩距离", radius * 1.35)
+            material = FX.shared_haze_material(len(members))
+            dirty |= FX._set_gn_material(child, "材质", material)
+            if child.data.materials[0] != material:
+                child.data.materials[0] = material
+                dirty = True
+            for key, value in ((P.OUTLINE_SIZE_ATTR, radius), (P.OUTLINE_CENTER_ATTR, local_center)):
+                current = child.get(key)
+                changed = not FX._vec_close(current, value) if isinstance(value, tuple) else current != value
+                if changed:
+                    child[key] = value
+                    dirty = True
+        else:
+            mod = child.modifiers.get("融合粒子分布")
+            if mod is None:
+                mod = child.modifiers.new("融合粒子分布", "NODES")
+                mod.node_group = FX.shared_merge_particle_placement()
+            dirty = FX._set_gn_object(child, "融合体", group)
+            dirty |= FX._sync_gn_float(child, "特征半径", radius)
+            dirty |= FX._sync_gn_float(child, "粒子包围倍率", 1.75 if role == "debris" else 1.0)
+            mode_socket = FX._gn_socket_id(mod, "面向相机")
+            camera_layout = group.bh_particle_layout == "CAMERA"
+            if bool(mod.get(mode_socket)) != camera_layout:
+                mod[mode_socket] = camera_layout
+                dirty = True
+        if dirty:
+            child.update_tag()
+        active_children.append(child)
+    if active_children:
+        FX.sync_fx_children(group, force_full=force_full, scene=scene, children_override=active_children)
 
 
 def create_merge_group(context, members, sync_outline_fn):
@@ -446,6 +647,7 @@ def create_merge_group(context, members, sync_outline_fn):
     grp_obj.bh_debris = False
     grp_obj.bh_escape_particles = False
     grp_obj.bh_viewport_preview = bool(first_sphere.bh_viewport_preview)
+    _copy_merge_fx_settings(grp_obj, first_sphere, members)
 
     # Attach 0.8.0 analytic outer halo shell (exact offset smooth-min SDF -> zero double-voxelization!)
     halo_ng = build_merge_sdf_gn(grp_name, members, scale_source_obj=scale_src, is_halo=True)
@@ -464,20 +666,26 @@ def sync_merge_group(group_obj, sync_outline_fn):
         return
     members = get_merge_members(group_obj)
     scale_src = get_source_sphere(group_obj)
-    r_avg, ctr = _merge_member_stats(members, scale_src=scale_src)
-    if abs(float(group_obj.get(P.OUTLINE_SIZE_ATTR, 0.0)) - r_avg) > 1e-4:
-        group_obj[P.OUTLINE_SIZE_ATTR] = float(r_avg)
-    cur_c = group_obj.get(P.OUTLINE_CENTER_ATTR)
-    if cur_c is None or any(abs(float(a) - float(b)) > 1e-4 for a, b in zip(cur_c, ctr)):
-        group_obj[P.OUTLINE_CENTER_ATTR] = ctr
+    if len(members) < 2:
+        return
+    _sync_merge_frame(group_obj, members, scale_src)
+    halo = next((child for child in group_obj.children if child.get(P.ROLE) == "outline_halo"), None)
+    if halo is not None:
+        _prepare_merge_halo(group_obj, halo, members, scale_src)
 
-    enabled = bool(getattr(group_obj, "bh_merge_enabled", True))
-    _set_member_cores_hidden(members, hidden=enabled)
+    enabled = merge_active(group_obj)
+    if enabled:
+        _set_member_cores_hidden(members, True)
+    else:
+        _restore_unmerged_members(bpy.context.scene, group_obj, members)
 
-    if group_obj.hide_viewport != (not enabled):
-        group_obj.hide_viewport = not enabled
+    if group_obj.hide_viewport:
+        group_obj.hide_viewport = False
     if group_obj.hide_render != (not enabled):
         group_obj.hide_render = not enabled
+    for mod in group_obj.modifiers:
+        if mod.type == "NODES" and mod.show_viewport != enabled:
+            mod.show_viewport = enabled
 
     # Sync outline shader & outer halo shell
     sync_outline_fn(group_obj)
@@ -488,11 +696,6 @@ def sync_merge_group(group_obj, sync_outline_fn):
     if core_mat is not None:
         FX._set_gn_material(group_obj, "材质", core_mat)
 
-    # When 融合 is OFF, ensure halo shell is also hidden
-    if not enabled:
-        for ch in group_obj.children:
-            if ch.get(P.ROLE) == "outline_halo":
-                FX._set_fx_enabled(ch, False)
     group_obj.update_tag()
 
 
@@ -510,10 +713,15 @@ def _remember_merge_members(group, col, members):
 
 def restore_deleted_merge(scene, col, member_ids):
     keys = set(json.loads(member_ids))
-    other_members = {member for group in scene.objects if is_merge_group(group) and group.bh_merge_enabled
-                     and group.get(COL.OWNER_ID) != col.get(COL.OWNER_ID)
-                     for member in get_merge_members(group, scene)}
-    members = [obj for obj in scene.objects if obj.get(COL.OWNER_ID) in keys and obj not in other_members]
+    members = [obj for obj in scene.objects if obj.get(COL.OWNER_ID) in keys]
+    group = next((obj for obj in scene.objects if obj.get(COL.OWNER_ID) == col.get(COL.OWNER_ID)), None)
+    _restore_unmerged_members(scene, group, members)
+
+
+def _restore_unmerged_members(scene, removed_group, members):
+    other_members = {member for group in scene.objects if is_merge_group(group) and merge_active(group)
+                     and group != removed_group for member in get_merge_members(group, scene)}
+    members = [member for member in members if member not in other_members]
     _set_member_cores_hidden(members, hidden=False)
 
 
@@ -529,7 +737,7 @@ def split_merge_group(scene, group_obj):
         helpers = [child for child in group_obj.children if child.get(P.ROLE)]
         COL.remove_owned_objects(col, [*helpers, group_obj])
     else:
-        _set_member_cores_hidden(members, hidden=False)
+        _restore_unmerged_members(scene, group_obj, members)
         bpy.data.objects.remove(group_obj, do_unlink=True)
     COL.cleanup_empty_collections(scene)
     return members
@@ -678,6 +886,10 @@ def _sync_copy(copy, source, col, materials, seed_offset, skip_preview_fx, scene
             col.objects.link(helper)
             helper.name = f"{copy.name} · {role}"
             helper.parent = core
+            if P.MERGE_SUPPRESSED_FX in helper:
+                del helper[P.MERGE_SUPPRESSED_FX]
+                if role == "lens":
+                    S.drive(helper, "hide_viewport", source, "g <= 0", g=f'["{P.GRAVITY}"]')
             for mod in helper.modifiers:
                 if mod.type == "NODES" and mod.node_group:
                     angle = FX._gn_socket_id(mod, "光环角度")
@@ -908,16 +1120,16 @@ def reconcile_live_groups(scene, sync_black_hole_fn, sync_outline_fn, repair_sou
                 if old.users == 0:
                     bpy.data.node_groups.remove(old)
             COL.mark_helpers(col, group, [halo])
+            _remember_merge_members(group, col, members)
             sync_merge_group(group, sync_outline_fn)
         _remember_merge_members(group, col, members)
-        radius, center = _merge_member_stats(members, scale_src=scale_source)
-        old_center = group.get(P.OUTLINE_CENTER_ATTR)
-        if (abs(group.get(P.OUTLINE_SIZE_ATTR, 0.0) - radius) > 1e-4 or old_center is None or
-                any(abs(a - b) > 1e-4 for a, b in zip(old_center, center))):
-            group[P.OUTLINE_SIZE_ATTR] = radius
-            group[P.OUTLINE_CENTER_ATTR] = center
+        if halo.get(P.MERGE_FIELD) != len(members) or not group.get(P.MERGE_FIELD):
+            sync_merge_group(group, sync_outline_fn)
+        elif _sync_merge_frame(group, members, scale_source):
             FX.sync_outline_halo(group, gravity_on=False)
-        _set_member_cores_hidden(members, group.bh_merge_enabled)
+        if merge_active(group):
+            _set_member_cores_hidden(members, True)
+        sync_merge_fx(group, scene=scene)
 
 
 def has_particles(obj):

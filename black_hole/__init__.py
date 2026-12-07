@@ -1,12 +1,12 @@
 """Camera-ray emission, single-pass Cycles deflection, per-hole deterministic variation (变化 / 换一个),
 camera-aware disc clearance, smooth noise-free outline halo shells & FX, rainbow rim accent (彩边强度),
 per-seed nebula variation & swappable nebula image (星云图), balanced 360° halo & copper J accretion,
-analytic Newton-projected metaball merging (融合), array/mirror collection instancing (阵列/镜像),
-and collection management for 黑洞能源 0.8.8."""
+analytic metaball merging with shape-following outer optics (融合), array/mirror copies (阵列/镜像),
+and collection management for 黑洞能源 0.8.9."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 8, 8),
+    "version": (0, 8, 9),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
     "description": "多预设黑洞、贴球分色细弧、全圆光丝、融球融合、物体消散与任意物体轮廓光环",
@@ -284,7 +284,10 @@ def sync_outline_object(obj, force_full=False):
     # Gravity refraction is intentionally disabled on outline objects (single-layer low-poly shell
     # produces visible outer seams & concave discontinuities on Torus/Cube/Text).
     FX.sync_outline_halo(obj, gravity_on=False)
-    FX.sync_fx_children(obj, force_full=force_full)
+    if GRP.is_merge_group(obj):
+        GRP.sync_merge_fx(obj, force_full=force_full)
+    else:
+        FX.sync_fx_children(obj, force_full=force_full)
     if dirty:
         obj.update_tag()
 
@@ -397,7 +400,10 @@ def _on_variation_update(obj, context):
     S.sync_light_colors(obj)
     if is_outline_v077(obj):
         FX.sync_outline_halo(obj, gravity_on=False)
-    FX.sync_fx_children(obj, force_full=False)
+    if GRP.is_merge_group(obj):
+        GRP.sync_merge_fx(obj)
+    else:
+        FX.sync_fx_children(obj, force_full=False)
     obj.update_tag()
 
 
@@ -467,6 +473,8 @@ def _on_shader_value_update(obj, context):
     obj.update_tag()
     if is_outline_v080(obj):
         FX.sync_outline_sampling_values(obj)
+        if GRP.is_merge_group(obj) and obj.bh_ring_style == "THIN_EDGE":
+            FX.sync_outline_halo(obj, gravity_on=False)
     elif not _SYNCING_GROUPS:
         scene = getattr(context, "scene", None)
         if scene:
@@ -1838,7 +1846,8 @@ def _reconcile_scene(scene, updates=()):
                 for helper in owner.children:
                     if helper.get(ROLE) == "outline_halo" and helper.display_type != "WIRE":
                         helper.display_type = "WIRE"
-        preview_sources = [obj for obj in owners if obj.bh_viewport_preview and GRP.has_particles(obj)]
+        preview_sources = [obj for obj in owners if obj.bh_viewport_preview and GRP.has_particles(obj)
+                           and not obj.hide_render]
         limit = GRP.PREVIEW_PARTICLE_LIMIT
         skipped_fx = set(preview_sources[limit:])
         GRP.reconcile_live_groups(scene, sync_black_hole, sync_outline_object,
@@ -1854,7 +1863,7 @@ def _reconcile_scene(scene, updates=()):
             if "IMAGE" in updates and (obj.bh_filaments > 0.0 or obj.bh_starfield > 0.0):
                 if obj.bh_nebula_image is None:
                     _on_nebula_image_update(obj, None)
-            if "SCENE" in updates or obj.bh_viewport_preview:
+            if not GRP.is_merge_group(obj) and ("SCENE" in updates or obj.bh_viewport_preview):
                 FX.sync_fx_children(obj, scene=scene, skip_preview_fx=obj in skipped_fx)
     finally:
         _RECONCILING_COLS = _SYNCING_GROUPS = False

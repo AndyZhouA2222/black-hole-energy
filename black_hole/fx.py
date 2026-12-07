@@ -80,17 +80,19 @@ def _vec_close(a, b, eps=1e-5):
 #    of volume shadow marching while preserving exact 0.7.2 look!)
 # ---------------------------------------------------------------------------
 
-def shared_haze_material():
-    label = "黑洞 · 体积雾 0.8.0"
+def shared_haze_material(merge_count=0):
+    label = f"黑洞 · 融合体积雾 {merge_count} 0.8.9" if merge_count else "黑洞 · 体积雾 0.8.0"
+    tag = "merge_haze" if merge_count else "haze"
     original = bpy.data.materials.get(label)
-    if original and original.library is None and original.get(P.MATERIAL_TAG) == "haze":
+    if original and original.library is None and original.get(P.MATERIAL_TAG) == tag:
         return original
-    for mat in bpy.data.materials:
-        if mat.library is None and mat.get(P.MATERIAL_TAG) == "haze":
-            return mat
+    if not merge_count:
+        for mat in bpy.data.materials:
+            if mat.library is None and mat.get(P.MATERIAL_TAG) == tag:
+                return mat
 
     mat = bpy.data.materials.new(label)
-    mat[P.MATERIAL_TAG] = "haze"
+    mat[P.MATERIAL_TAG] = tag
     mat.use_nodes = True
     mat.cycles.emission_sampling = "NONE"
     mat.cycles.volume_step_rate = 3.5
@@ -99,9 +101,19 @@ def shared_haze_material():
     g = S.Graph(tree)
     m, v = g.scalar, g.vector
 
-    obj_co = g.node("ShaderNodeTexCoord", "局部坐标").outputs["Object"]
-    p = v("SCALE", obj_co, P.VISIBLE)
-    r = v("LENGTH", p)
+    if merge_count:
+        geo = g.node("ShaderNodeNewGeometry", "融合雾坐标")
+        pos = geo.outputs["Position"]
+        ctr_w = g.transform(g.attribute(P.OUTLINE_CENTER_ATTR, "Vector"), "OBJECT", "WORLD", "POINT")
+        p = v("SCALE", v("SUBTRACT", pos, ctr_w),
+              m("DIVIDE", 1.0, m("MAXIMUM", g.attribute(P.OUTLINE_SIZE_ATTR), 0.02)))
+        r = m("ADD", 1.0, S.merge_distance(g, merge_count, pos))
+        ray = v("NORMALIZE", geo.outputs["Incoming"])
+        projected = S.merge_distance(g, merge_count, pos, ray, projected_only=True)
+    else:
+        obj_co = g.node("ShaderNodeTexCoord", "局部坐标").outputs["Object"]
+        p = v("SCALE", obj_co, P.VISIBLE)
+        r = v("LENGTH", p)
 
     phi = m("MULTIPLY", g.attribute(P.RING_ANGLE), math.pi / 180.0)
     px_py_pz = g.node("ShaderNodeSeparateXYZ", "坐标分量", [(0, p)])
@@ -133,8 +145,10 @@ def shared_haze_material():
 
     inner_cut = g.ramp_range(r, 1.01, 1.18, [(1.01, 0.0), (1.18, 1.0)], "暗核清空")
     outer_cut = g.ramp_range(r, 1.65, 2.30, [(1.65, 1.0), (2.05, .32), (2.30, 0.0)], "外边界归零")
-    plume_env = g.ramp_range(r_plume, 0.40, 1.85, [(0.40, 1.0), (1.05, .62), (1.50, .18), (1.85, 0.0)], "侧向逸散")
-    side_bias = m("ADD", .45, m("MULTIPLY", .75, g.clamp01(m("ADD", m("DIVIDE", along, m("MAXIMUM", r, .5)), .35))))
+    plume_env = (m("MULTIPLY", 0.57, g.smoothstep01(projected, 0.025, 0.19)) if merge_count else
+                 g.ramp_range(r_plume, 0.40, 1.85, [(0.40, 1.0), (1.05, .62), (1.50, .18), (1.85, 0.0)], "侧向逸散"))
+    side_r = v("LENGTH", p) if merge_count else r
+    side_bias = m("ADD", .45, m("MULTIPLY", .75, g.clamp01(m("ADD", m("DIVIDE", along, m("MAXIMUM", side_r, .5)), .35))))
 
     field = m("MULTIPLY", m("MULTIPLY", inner_cut, outer_cut), m("MULTIPLY", m("MULTIPLY", plume_env, side_bias), wisps))
 
@@ -996,7 +1010,7 @@ def _swap_gn_group(child, target_ng, sphere):
     """Swap modifier node group ONLY when changed, preserving/re-syncing socket values."""
     changed = False
     for mod in child.modifiers:
-        if mod.type != "NODES":
+        if mod.type != "NODES" or (mod.node_group and mod.node_group.get(P.MERGE_FIELD)):
             continue
         if mod.node_group != target_ng:
             mod.node_group = target_ng
@@ -1119,6 +1133,132 @@ def sync_shared_copy_particles(child, original, sphere, scene, skip_preview_fx):
         child.update_tag()
 
 
+def shared_merge_particle_placement():
+    """Reposition the existing particle instances on the fused skin and clear
+    the projected mesh, including the neck and the visible size of each piece.
+    """
+    label = "黑洞 · 融合粒子分布 0.8.9"
+    tree = bpy.data.node_groups.get(label)
+    if tree is not None:
+        return tree
+    tree = bpy.data.node_groups.new(label, "GeometryNodeTree")
+    tree[P.MERGE_FIELD] = True
+    for name, kind in (
+        ("Geometry", "Geometry"), ("融合体", "Object"), ("参考相机", "Object"), ("正交相机", "Bool"),
+        ("面向相机", "Bool"), ("特征半径", "Float"), ("粒子包围倍率", "Float"), ("随机种子", "Int"),
+    ):
+        tree.interface.new_socket(name=name, in_out="INPUT", socket_type=f"NodeSocket{kind}")
+    tree.interface.new_socket(name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    inputs = tree.nodes.new("NodeGroupInput").outputs
+    output = tree.nodes.new("NodeGroupOutput").inputs
+    m, v = lambda *args: _gn_math(tree, *args), lambda *args: _gn_vec(tree, *args)
+    radius = inputs["特征半径"]
+    position = tree.nodes.new("GeometryNodeInputPosition").outputs["Position"]
+    index = tree.nodes.new("GeometryNodeInputIndex").outputs["Index"]
+    instance_scale = tree.nodes.new("GeometryNodeInputInstanceScale").outputs["Scale"]
+
+    body = tree.nodes.new("GeometryNodeObjectInfo")
+    body.transform_space = "RELATIVE"
+    tree.links.new(inputs["融合体"], body.inputs["Object"])
+    normal_attr = tree.nodes.new("GeometryNodeInputNamedAttribute")
+    normal_attr.data_type = "FLOAT_VECTOR"
+    normal_attr.inputs["Name"].default_value = P.SMOOTH_NORMAL_ATTR
+    normal = normal_attr.outputs["Attribute"]
+
+    camera = tree.nodes.new("GeometryNodeObjectInfo")
+    camera.transform_space = "RELATIVE"
+    tree.links.new(inputs["参考相机"], camera.inputs["Object"])
+    camera_pos = camera.outputs["Location"]
+    forward = tree.nodes.new("ShaderNodeVectorRotate")
+    forward.rotation_type = "EULER_XYZ"
+    forward.inputs["Vector"].default_value = (0.0, 0.0, 1.0)
+    tree.links.new(camera.outputs["Rotation"], forward.inputs["Rotation"])
+    has_camera = m("GREATER_THAN", v("LENGTH", camera_pos), 1e-4)
+    direction = tree.nodes.new("GeometryNodeSwitch")
+    direction.input_type = "VECTOR"
+    direction.inputs["False"].default_value = (0.0, -1.0, 0.0)
+    tree.links.new(has_camera, direction.inputs["Switch"])
+    tree.links.new(forward.outputs["Vector"], direction.inputs["True"])
+    w = direction.outputs["Output"]
+    perspective = m("MULTIPLY", has_camera, m("SUBTRACT", 1.0, inputs["正交相机"]))
+
+    def eye_at(point):
+        return v("NORMALIZE", v("ADD", v("SCALE", v("SUBTRACT", camera_pos, point), perspective),
+                                v("SCALE", w, m("SUBTRACT", 1.0, perspective))))
+
+    def flatten(point):
+        rel = v("SUBTRACT", point, v("SCALE", camera_pos, perspective))
+        depth = v("DOT_PRODUCT", rel, w)
+        plane = v("SUBTRACT", rel, v("SCALE", w, depth))
+        factor = m("DIVIDE", 1.0, m("ADD", 1.0, m("MULTIPLY", perspective,
+                   m("SUBTRACT", m("MAXIMUM", m("MULTIPLY", depth, -1.0), 0.05), 1.0))))
+        return v("SCALE", plane, factor), factor
+
+    body_mesh = body.outputs["Geometry"]
+    projected = tree.nodes.new("GeometryNodeSetPosition")
+    tree.links.new(body_mesh, projected.inputs["Geometry"])
+    tree.links.new(flatten(position)[0], projected.inputs["Position"])
+
+    points = tree.nodes.new("GeometryNodeMeshToPoints")
+    tree.links.new(body_mesh, points.inputs["Mesh"])
+    at_rim = m("LESS_THAN", m("ABSOLUTE", v("DOT_PRODUCT", normal, eye_at(position))), 0.28)
+    selection = m("MAXIMUM", at_rim, m("SUBTRACT", 1.0, inputs["面向相机"]))
+    tree.links.new(selection, points.inputs["Selection"])
+    size = tree.nodes.new("GeometryNodeAttributeDomainSize")
+    size.component = "POINTCLOUD"
+    tree.links.new(points.outputs["Points"], size.inputs["Geometry"])
+    fraction = _gn_rand(tree, 0.0, 0.99999, 8900, index, inputs["随机种子"])
+    sample_index = m("FLOOR", m("MULTIPLY", fraction, size.outputs["Point Count"]))
+
+    def sample(value):
+        node = tree.nodes.new("GeometryNodeSampleIndex")
+        node.data_type = "FLOAT_VECTOR"
+        tree.links.new(points.outputs["Points"], node.inputs["Geometry"])
+        tree.links.new(value, node.inputs["Value"])
+        tree.links.new(sample_index, node.inputs["Index"])
+        return node.outputs["Value"]
+
+    anchor = sample(position)
+    outward = v("NORMALIZE", sample(normal))
+    eye = eye_at(anchor)
+    outward = v("NORMALIZE", v("SUBTRACT", outward, v("SCALE", eye,
+                m("MULTIPLY", inputs["面向相机"], v("DOT_PRODUCT", outward, eye)))))
+    nominal_gap = m("MAXIMUM", 0.045, m("SUBTRACT", m("MULTIPLY", v("LENGTH", position), P.VISIBLE), 1.0))
+    particle_size = m("MULTIPLY", _gn_instance_radius(tree, instance_scale),
+                      m("MULTIPLY", radius, inputs["粒子包围倍率"]))
+    spacing = m("ADD", m("MULTIPLY", nominal_gap, radius), m("MULTIPLY", 1.20, particle_size))
+    destination = v("ADD", anchor, v("SCALE", outward, spacing))
+
+    projected_p, projection_scale = flatten(destination)
+    proximity = tree.nodes.new("GeometryNodeProximity")
+    proximity.target_element = "FACES"
+    tree.links.new(projected.outputs["Geometry"], proximity.inputs["Target"])
+    tree.links.new(projected_p, proximity.inputs["Source Position"])
+    margin = m("MULTIPLY", projection_scale, m("ADD", m("MULTIPLY", radius, 0.024),
+                                               m("MULTIPLY", particle_size, 1.24)))
+    delete = tree.nodes.new("GeometryNodeDeleteGeometry")
+    delete.domain = "INSTANCE"
+    tree.links.new(inputs["Geometry"], delete.inputs["Geometry"])
+    # Delete only after translation and scaling. The selection is captured on
+    # the original instances to preserve their stable sample index.
+    capture = tree.nodes.new("GeometryNodeCaptureAttribute")
+    capture.domain = "INSTANCE"
+    capture.data_type = "BOOLEAN"
+    tree.links.new(inputs["Geometry"], capture.inputs["Geometry"])
+    tree.links.new(m("LESS_THAN", proximity.outputs["Distance"], margin), capture.inputs["Value"])
+    move = tree.nodes.new("GeometryNodeTranslateInstances")
+    move.inputs["Local Space"].default_value = False
+    tree.links.new(capture.outputs["Geometry"], move.inputs["Instances"])
+    tree.links.new(v("SUBTRACT", destination, position), move.inputs["Translation"])
+    scale = tree.nodes.new("GeometryNodeScaleInstances")
+    tree.links.new(move.outputs["Instances"], scale.inputs["Instances"])
+    tree.links.new(m("MULTIPLY", radius, P.VISIBLE), scale.inputs["Scale"])
+    tree.links.new(scale.outputs["Instances"], delete.inputs["Geometry"])
+    tree.links.new(capture.outputs["Attribute"], delete.inputs["Selection"])
+    tree.links.new(delete.outputs["Geometry"], output["Geometry"])
+    return tree
+
+
 def sync_scene_camera_for_hole(sphere, scene=None):
     """Cheaply update '参考相机' on FX children ONLY when scene.camera changed (for both layouts)."""
     sc = scene or bpy.context.scene
@@ -1133,6 +1273,11 @@ def _set_fx_enabled(child, enabled, hide_viewport_override=None):
     changed = False
     hide_r = not bool(enabled)
     hide_v = hide_r if hide_viewport_override is None else bool(hide_viewport_override)
+    if P.MERGE_SUPPRESSED_FX in child:
+        desired = (int(hide_r), int(hide_v))
+        if tuple(child[P.MERGE_SUPPRESSED_FX]) != desired:
+            child[P.MERGE_SUPPRESSED_FX] = desired
+        hide_r = hide_v = True
     if child.hide_viewport != hide_v:
         child.hide_viewport = hide_v
         changed = True
@@ -1869,7 +2014,10 @@ def sync_outline_sampling_values(target_obj, halo=None):
         if halo is None:
             return
     dirty = False
-    for key in (P.NEBULA_U, P.NEBULA_V, P.NEBULA_SCALE):
+    keys = (P.NEBULA_U, P.NEBULA_V, P.NEBULA_SCALE)
+    if target_obj.get(P.MERGE_GROUP_TAG):
+        keys += (P.STAR_POINTS,)
+    for key in keys:
         val = getattr(target_obj, key)
         if halo.get(key) != val:
             halo[key] = val
@@ -1888,9 +2036,11 @@ def sync_outline_halo(target_obj, gravity_on=False):
     filament_strength = float(getattr(target_obj, "bh_filaments", 0.0))
     filament_reach = float(getattr(target_obj, "bh_filament_reach", P.DEFAULT_FILAMENT_REACH))
     starfield_strength = float(getattr(target_obj, "bh_starfield", 0.0))
-    enabled = (style_id != "THIN_EDGE" or filament_strength > 0.0 or starfield_strength > 0.0) and not (
-        target_obj.get(P.MERGE_GROUP_TAG) and not bool(getattr(target_obj, "bh_merge_enabled", True))
-    )
+    merge_count = int(halo.get(P.MERGE_FIELD, 0))
+    enabled = (style_id != "THIN_EDGE" or filament_strength > 0.0 or starfield_strength > 0.0
+               or (merge_count and getattr(target_obj, P.STAR_POINTS) > 0.0))
+    if target_obj.get(P.MERGE_GROUP_TAG):
+        enabled = enabled and target_obj.bh_merge_enabled and target_obj.bh_merge_amount > 0.0
     dirty = _set_fx_enabled(halo, enabled)
     if not enabled:
         if dirty:
@@ -1909,6 +2059,14 @@ def sync_outline_halo(target_obj, gravity_on=False):
     offset_val = char_r * reach_map.get(style_id, 0.44) * (thick ** 0.55)
     ctr = tuple(target_obj.get(P.OUTLINE_CENTER_ATTR, (0.0, 0.0, 0.0)))
     if target_obj.get(P.MERGE_GROUP_TAG):
+        if merge_count:
+            span = {"ACCRETION": 0.68, "MULTI_RING": 0.60, "LAYERED": 1.06, "CONCENTRIC": 1.06}
+            reach = max(1.0, filament_reach) if filament_strength > 0.0 else 1.0
+            offset_val = char_r * (span.get(style_id, 0.52) * 1.50 * reach + 0.04)
+            merge_span = tuple(target_obj.get(P.MERGE_SPAN, (0.0, 0.0, 0.0)))
+            if not _vec_close(halo.get(P.MERGE_SPAN), merge_span):
+                halo[P.MERGE_SPAN] = merge_span
+                dirty = True
         dirty |= _sync_gn_float(halo, "融合程度", float(getattr(target_obj, "bh_merge_amount", 0.45)))
         dirty |= _sync_gn_float(halo, "外扩距离", round(offset_val, 4))
     else:
@@ -1965,6 +2123,7 @@ def sync_outline_halo(target_obj, gravity_on=False):
         filament_on=filament_strength > 0.0,
         starfield_on=starfield_strength > 0.0,
         nebula_image=neb_img,
+        merge_count=merge_count,
     )
     dirty |= _set_gn_material(halo, "材质", mat)
     if halo.data:
