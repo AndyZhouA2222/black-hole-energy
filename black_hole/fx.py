@@ -1725,7 +1725,8 @@ def sync_outline_halo(target_obj, gravity_on=False):
     if halo is None:
         return
     style_id = getattr(target_obj, "bh_ring_style", "SPLIT")
-    enabled = (style_id != "THIN_EDGE") and not (
+    filament_strength = target_obj.bh_filaments
+    enabled = (style_id != "THIN_EDGE" or filament_strength > 0.0) and not (
         target_obj.get(P.MERGE_GROUP_TAG) and not bool(getattr(target_obj, "bh_merge_enabled", True))
     )
     dirty = _set_fx_enabled(halo, enabled)
@@ -1769,6 +1770,7 @@ def sync_outline_halo(target_obj, gravity_on=False):
         (P.ARC_GAP_LEN_ATTR, float(target_obj.get(P.ARC_GAP_LEN_ATTR, 0.0))),
         (P.ARC_GAP_POS_ATTR, float(target_obj.get(P.ARC_GAP_POS_ATTR, P.DEFAULT_ARC_GAP_POS))),
         (P.RAINBOW_RIM_ATTR, float(target_obj.get(P.RAINBOW_RIM_ATTR, 0.0))),
+        (P.FILAMENT_ATTR, filament_strength),
         (P.VAR_A_ATTR, tuple(target_obj.get(P.VAR_A_ATTR, (0.0, 1.0, 0.0)))),
         (P.VAR_B_ATTR, tuple(target_obj.get(P.VAR_B_ATTR, (0.0, 0.0, 0.0)))),
         (P.VAR_C_ATTR, tuple(target_obj.get(P.VAR_C_ATTR, (0.0, 0.0, 0.0)))),
@@ -1793,6 +1795,7 @@ def sync_outline_halo(target_obj, gravity_on=False):
         arc_gap_on=(float(getattr(target_obj, "bh_arc_gap_len", 0.0)) > 1e-4),
         gravity_on=bool(gravity_on),
         rainbow_on=(float(getattr(target_obj, "bh_rainbow_rim", 0.0)) > 1e-4),
+        filament_on=filament_strength > 0.0,
     )
     dirty |= _set_gn_material(halo, "材质", mat)
     if halo.data:

@@ -1,4 +1,4 @@
-"""Constants, enums, deterministic variation hash, and presets for 黑洞能源 0.8.0."""
+"""Constants, enums, deterministic variation hash, and presets for 黑洞能源 0.8.1."""
 import colorsys
 import math
 
@@ -93,6 +93,7 @@ DISTURB_ATTR = "bh_disturb_idx"
 CRYSTAL_ATTR = "bh_crystal_on"
 LIGHT_MULT_ATTR = "bh_light_mult"
 SPLIT_ARCS_ATTR = "bh_split_arcs_on"
+FILAMENT_ATTR = "bh_filaments"
 ARC_GAP_LEN_ATTR = "bh_arc_gap_len"
 ARC_GAP_POS_ATTR = "bh_arc_gap_pos"
 SURF_TYPE_ATTR = "bh_surf_type_idx"
@@ -160,6 +161,7 @@ PRESET_DATA = {
         inner_color=(0.48, 0.18, 0.34),
         split_arcs=True,
         rainbow_rim=1.0,
+        filaments=0.60,
         haze=False,
         sparkles=False,
         crystal=False,
@@ -174,6 +176,7 @@ PRESET_DATA = {
         inner_color=(0.14, 0.04, 0.30),
         split_arcs=False,
         rainbow_rim=0.35,
+        filaments=0.34,
         haze=True,
         sparkles=True,
         crystal=False,
@@ -189,6 +192,7 @@ PRESET_DATA = {
         inner_color=(0.24, 0.08, 0.02),
         split_arcs=False,
         rainbow_rim=0.30,
+        filaments=0.68,
         haze=False,
         sparkles=False,
         crystal=False,
@@ -203,6 +207,7 @@ PRESET_DATA = {
         inner_color=(0.04, 0.02, 0.10),
         split_arcs=False,
         rainbow_rim=0.0,
+        filaments=0.0,
         haze=False,
         sparkles=False,
         crystal=False,
@@ -217,6 +222,7 @@ PRESET_DATA = {
         inner_color=(0.12, 0.12, 0.15),
         split_arcs=False,
         rainbow_rim=0.40,
+        filaments=0.26,
         haze=False,
         sparkles=False,
         crystal=False,
@@ -231,6 +237,7 @@ PRESET_DATA = {
         inner_color=(0.12, 0.18, 0.34),
         split_arcs=False,
         rainbow_rim=0.0,
+        filaments=0.16,
         haze=False,
         sparkles=False,
         crystal=False,

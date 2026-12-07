@@ -1,11 +1,11 @@
 """Camera-ray emission, single-pass Cycles deflection, per-hole deterministic variation (变化 / 换一个),
 camera-aware disc clearance, smooth noise-free outline halo shells & FX, rainbow rim accent (彩边强度),
 analytic Newton-projected metaball merging (融合), array/mirror collection instancing (阵列/镜像),
-and collection management for 黑洞能源 0.8.0."""
+and collection management for 黑洞能源 0.8.1."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 8, 0),
+    "version": (0, 8, 1),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
     "description": "高性能多预设黑洞、丝滑解析融球融合与任意物体轮廓光环、阵列与镜像实例化、彩边强度与集合管理",
@@ -305,6 +305,7 @@ def sync_black_hole(obj, force_full=False):
         light_on=light_on,
         rainbow_on=(float(obj.bh_rainbow_rim) > 1e-4),
         inst_var_on=(float(obj.get(P.INSTANCE_VAR_ATTR, 0.0)) > 0.5),
+        filament_on=obj.bh_filaments > 0.0,
     )
     if obj.data:
         mats = obj.data.materials
@@ -366,6 +367,7 @@ def _on_preset_update(obj, context):
         obj.bh_inner_color = data["inner_color"]
         obj.bh_split_arcs = data.get("split_arcs", False)
         obj.bh_rainbow_rim = float(data.get("rainbow_rim", 0.0))
+        obj.bh_filaments = data["filaments"]
         obj.bh_crystal = data["crystal"]
         obj.bh_haze = data["haze"]
         obj.bh_sparkles = data["sparkles"]
@@ -475,6 +477,7 @@ def _clone_sphere_for_realize(context, src, loc, scl, var_look=False, var_part=F
         sphere.bh_inner_color = tuple(src.bh_inner_color)
         sphere.bh_split_arcs = bool(src.bh_split_arcs)
         sphere.bh_rainbow_rim = float(src.bh_rainbow_rim)
+        sphere.bh_filaments = src.bh_filaments
         sphere.bh_arc_gap_len = float(src.bh_arc_gap_len)
         sphere.bh_arc_gap_pos = float(src.bh_arc_gap_pos)
         sphere.bh_haze = bool(src.bh_haze)
@@ -676,6 +679,7 @@ class BLACKHOLE_OT_add(bpy.types.Operator):
             sphere.bh_inner_color = d["inner_color"]
             sphere.bh_split_arcs = d.get("split_arcs", False)
             sphere.bh_rainbow_rim = float(d.get("rainbow_rim", P.DEFAULT_RAINBOW_RIM))
+            sphere.bh_filaments = d["filaments"]
             sphere.bh_arc_gap_len = P.DEFAULT_ARC_GAP_LEN
             sphere.bh_arc_gap_pos = P.DEFAULT_ARC_GAP_POS
             sphere.bh_haze = d["haze"]
@@ -828,6 +832,7 @@ class BLACKHOLE_OT_apply_outline(bpy.types.Operator):
                 obj.bh_inner_color = (0.48, 0.18, 0.34)
                 obj.bh_split_arcs = True
                 obj.bh_rainbow_rim = float(P.PRESET_DATA["ENERGY_DOME"].get("rainbow_rim", P.DEFAULT_RAINBOW_RIM))
+                obj.bh_filaments = P.PRESET_DATA["ENERGY_DOME"]["filaments"]
                 obj.bh_arc_gap_len = P.DEFAULT_ARC_GAP_LEN
                 obj.bh_arc_gap_pos = P.DEFAULT_ARC_GAP_POS
                 obj.bh_crystal = False
@@ -1306,6 +1311,7 @@ class BLACKHOLE_PT_style_panel(bpy.types.Panel):
         arcs_col.prop(obj, "bh_arc_gap_len", text="断口长度", slider=True)
         arcs_col.prop(obj, "bh_arc_gap_pos", text="断口位置", slider=True)
         layout.prop(obj, "bh_rainbow_rim", text="彩边强度", slider=True)
+        layout.prop(obj, "bh_filaments", slider=True)
 
         layout.separator()
         layout.prop(obj, "bh_color_scheme", text="配色")
@@ -1399,6 +1405,9 @@ _OBJECT_PROPS = (
         name="彩边强度",
         description="在光环边缘叠加光谱彩虹描边与流色细弧的强度（自定义配色下同样保持光谱彩边点缀；设为 0 时完全跳过零开销）",
         min=0.0, max=1.0, default=P.DEFAULT_RAINBOW_RIM, subtype="FACTOR", update=_on_param_update)),
+    (P.FILAMENT_ATTR, lambda: FloatProperty(
+        name="外扩光丝", description="调节从外沿向外散开的流光丝束。0 关闭，变化与光环位置控制汇入方向",
+        min=0.0, max=1.0, default=0.0, subtype="FACTOR", update=_on_param_update)),
     ("bh_arc_gap_len", lambda: FloatProperty(
         name="断口长度", description="细弧断开的角度范围（0° 为整圈闭合）",
         min=0.0, max=180.0, default=P.DEFAULT_ARC_GAP_LEN, update=_on_param_update)),
