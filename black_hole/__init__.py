@@ -1,17 +1,18 @@
-"""Camera-ray emission, single-pass Cycles deflection, arbitrary-mesh outline mode
-with full preset styles, clean 视口预览 (fog/particle-only), and collection management for 黑洞能源 0.7.4."""
+"""Camera-ray emission, single-pass Cycles deflection, per-hole deterministic variation (变化 / 换一个),
+arbitrary-mesh outline mode with full preset styles, clean 视口预览, and collection management for 黑洞能源 0.7.5."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 7, 4),
+    "version": (0, 7, 5),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
-    "description": "高性能多预设黑洞、保留核心外观的视口预览、相机/环绕随机粒子碎石、支持预设的任意物体轮廓黑洞效果与集合管理",
+    "description": "高性能多预设黑洞、每洞独立变化与一键换一个、保留核心外观的视口预览、随机粒子碎石、任意物体轮廓黑洞与集合管理",
     "category": "Add Mesh",
 }
 
 import importlib
 import json
+import random
 import bmesh
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty
@@ -43,6 +44,7 @@ Graph = S.Graph
 
 _APPLYING_PRESET = False
 _RECONCILING_COLS = False
+_SYS_RNG = random.SystemRandom()
 
 _OUTLINE_ALLOWED_TYPES = {"MESH", "FONT", "CURVE", "SURFACE", "META"}
 
@@ -88,31 +90,70 @@ def _set_light_ui(obj, value):
         obj.update_tag()
 
 
-def is_outline_v074(obj):
+def is_outline_v075(obj):
     return bool(obj and obj.get(P.OUTLINE_TAG))
 
 
-def is_v074(obj):
+def is_v075(obj):
     return bool(obj and obj.get(VERSION_TAG) and not obj.get(P.OUTLINE_TAG))
 
 
 def sphere_for(obj):
-    if obj and (obj.get(ROLE) or obj.get("bh_role_073") or obj.get("bh_role_072") or obj.get("bh_role_071")
-                or obj.get("bh_role_070") or obj.get("bh_role_060") or obj.get("bh_role_050")
-                or obj.get("bh_role_040") or obj.get("bh_role_030")
+    if obj and (obj.get(ROLE) or obj.get("bh_role_074") or obj.get("bh_role_073") or obj.get("bh_role_072")
+                or obj.get("bh_role_071") or obj.get("bh_role_070") or obj.get("bh_role_060")
+                or obj.get("bh_role_050") or obj.get("bh_role_040") or obj.get("bh_role_030")
                 or (obj.type == "LIGHT" and obj.get(TAG))):
         obj = obj.parent
-    if obj and is_outline_v074(obj):
+    if obj and is_outline_v075(obj):
         return obj
     return obj if obj and obj.type == "MESH" and obj.get(TAG) else None
 
 
 # Aliases for script compatibility
-is_outline_v073 = is_outline_v074
-is_v073 = is_v074
-is_v072 = is_v074
-is_v071 = is_v074
-is_v070 = is_v074
+is_outline_v074 = is_outline_v075
+is_outline_v073 = is_outline_v075
+is_v074 = is_v075
+is_v073 = is_v075
+is_v072 = is_v075
+is_v071 = is_v075
+is_v070 = is_v075
+
+
+def _pick_fresh_variation(scene=None, exclude=None):
+    """Pick a fresh random integer seed in [1, 9999] distinct from existing holes in scene."""
+    used = set()
+    if exclude is not None:
+        used.add(int(exclude))
+    if scene is not None:
+        for o in scene.objects:
+            if is_v075(o) or is_outline_v075(o):
+                used.add(int(getattr(o, "bh_variation", 0)))
+    for _ in range(16):
+        cand = _SYS_RNG.randint(1, 9999)
+        if cand not in used:
+            return cand
+    return _SYS_RNG.randint(1, 99999)
+
+
+def _sync_variation_attrs(obj, allow_auto_angle=True):
+    """Push deterministic variation attributes from obj.bh_variation (zero shader rebuild!)."""
+    vp = P.variation_params(int(getattr(obj, "bh_variation", 0)))
+    dirty = False
+    dirty |= _set_attr_if_changed(obj, P.VAR_A_ATTR, vp["var_a"])
+    dirty |= _set_attr_if_changed(obj, P.VAR_B_ATTR, vp["var_b"])
+    dirty |= _set_attr_if_changed(obj, P.VAR_C_ATTR, vp["var_c"])
+    dirty |= _set_attr_if_changed(obj, P.VAR_D_ATTR, vp["var_d"])
+    dirty |= _set_attr_if_changed(obj, P.VAR_E_ATTR, vp["var_e"])
+    # Update 光环位置 ONLY if the user has NOT manually moved it away from the last auto value!
+    if allow_auto_angle and is_v075(obj) and (RING_ANGLE in obj):
+        last_auto = obj.get(P.ANGLE_AUTO_VAL_TAG)
+        if last_auto is not None and abs(float(obj[RING_ANGLE]) - float(last_auto)) < 1e-2:
+            new_ang = float(vp["auto_angle"])
+            if abs(float(obj[RING_ANGLE]) - new_ang) > 1e-4:
+                obj[RING_ANGLE] = new_ang
+                dirty = True
+            obj[P.ANGLE_AUTO_VAL_TAG] = new_ang
+    return dirty
 
 
 def _set_attr_if_changed(obj, key, val):
@@ -147,6 +188,7 @@ def _sync_common_shader_attrs(obj):
     dirty |= _set_attr_if_changed(obj, P.SURF_SCALE_ATTR, float(obj.bh_surface_scale))
     dirty |= _set_attr_if_changed(obj, P.SURF_BUMP_ATTR, float(obj.bh_surface_bump))
     dirty |= _set_attr_if_changed(obj, P.SURF_INVERT_ATTR, 1.0 if obj.bh_surface_invert else 0.0)
+    dirty |= _sync_variation_attrs(obj, allow_auto_angle=False)
     return dirty
 
 
@@ -284,6 +326,19 @@ def _on_preset_update(obj, context):
         sync_outline_object(obj)
     else:
         sync_black_hole(obj)
+
+
+def _on_variation_update(obj, context):
+    """Fast attribute-only update when 变化 seed changes (ZERO shader node-tree rebuild!)."""
+    if _APPLYING_PRESET:
+        return
+    if not (is_v075(obj) or is_outline_v075(obj)):
+        return
+    _sync_variation_attrs(obj, allow_auto_angle=True)
+    S.sync_light_colors(obj)
+    if is_v075(obj):
+        FX.sync_fx_children(obj, force_full=False)
+    obj.update_tag()
 
 
 def _on_param_update(obj, context):
@@ -431,6 +486,9 @@ class BLACKHOLE_OT_add(bpy.types.Operator):
         sphere.location = scene.cursor.location
         set_diameter(sphere, DEFAULT_DIAMETER)
 
+        init_var = _pick_fresh_variation(scene)
+        init_vp = P.variation_params(init_var)
+
         sphere[TAG] = True
         sphere[VERSION_TAG] = True
         sphere[P.COLLECTION_NAME_TAG] = child_col.name
@@ -440,7 +498,8 @@ class BLACKHOLE_OT_add(bpy.types.Operator):
         sphere.id_properties_ui(CLEAR).update(min=0, max=1, description="0 全黑，越往右越透出背后的东西")
         sphere[GRAVITY] = DEFAULT_GRAVITY
         sphere.id_properties_ui(GRAVITY).update(min=0, max=1, description="使光环外的背景弯曲")
-        sphere[RING_ANGLE] = DEFAULT_RING_ANGLE
+        sphere[RING_ANGLE] = float(init_vp["auto_angle"])
+        sphere[P.ANGLE_AUTO_VAL_TAG] = float(init_vp["auto_angle"])
         sphere.id_properties_ui(RING_ANGLE).update(
             min=0.0, max=360.0, description="光环展开段在画面中的位置（0° 在上方，顺时针增加）")
         sphere[RING_THICKNESS] = DEFAULT_RING_THICKNESS
@@ -453,6 +512,7 @@ class BLACKHOLE_OT_add(bpy.types.Operator):
         try:
             d = P.PRESET_DATA["ENERGY_DOME"]
             sphere.bh_preset = "ENERGY_DOME"
+            sphere.bh_variation = init_var
             sphere.bh_ring_style = d["style"]
             sphere.bh_color_scheme = d["scheme"]
             sphere.bh_main_color = d["main_color"]
@@ -577,6 +637,7 @@ class BLACKHOLE_OT_apply_outline(bpy.types.Operator):
             _APPLYING_PRESET = True
             try:
                 obj.bh_preset = "ENERGY_DOME"
+                obj.bh_variation = _pick_fresh_variation(scene)
                 obj.bh_ring_style = "SPLIT"
                 obj.bh_color_scheme = "SPECTRAL"
                 obj.bh_main_color = (1.0, 0.45, 0.80)
@@ -658,12 +719,32 @@ class BLACKHOLE_OT_remove_outline(bpy.types.Operator):
 
             # Remove outline custom properties cleanly
             for key in (P.OUTLINE_TAG, P.OUTLINE_SIZE_ATTR, P.OUTLINE_CENTER_ATTR,
-                        P.OUTLINE_ORIG_MATS_TAG, P.OUTLINE_ORIG_VIS_TAG, P.COLLECTION_NAME_TAG):
+                        P.OUTLINE_ORIG_MATS_TAG, P.OUTLINE_ORIG_VIS_TAG, P.COLLECTION_NAME_TAG,
+                        P.VAR_A_ATTR, P.VAR_B_ATTR, P.VAR_C_ATTR, P.VAR_D_ATTR, P.VAR_E_ATTR):
                 if key in obj:
                     del obj[key]
             obj.update_tag()
 
         COL.cleanup_empty_collections(scene)
+        return {"FINISHED"}
+
+
+class BLACKHOLE_OT_reroll_variation(bpy.types.Operator):
+    bl_idname = "blackhole.reroll_variation"
+    bl_label = "换一个"
+    bl_description = "随机生成新的「变化」种子，在当前预设风格内即时变换外观与粒子分布"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        obj = sphere_for(context.active_object)
+        return is_v075(obj) or is_outline_v075(obj)
+
+    def execute(self, context):
+        obj = sphere_for(context.active_object)
+        if not obj:
+            return {"CANCELLED"}
+        obj.bh_variation = _pick_fresh_variation(context.scene, exclude=obj.bh_variation)
         return {"FINISHED"}
 
 
@@ -723,8 +804,11 @@ class BLACKHOLE_PT_panel(bpy.types.Panel):
             if outline:
                 layout.label(text="当前：轮廓模式（任意物体）", icon="OUTLINER_OB_MESH")
 
-            if is_v074(obj) or outline:
+            if is_v075(obj) or outline:
                 layout.prop(obj, "bh_preset", text="预设")
+                row_var = layout.row(align=True)
+                row_var.prop(obj, "bh_variation", text="变化")
+                row_var.operator("blackhole.reroll_variation", text="换一个", icon="FILE_REFRESH")
 
             r_diam = layout.row()
             r_diam.enabled = not outline
@@ -872,6 +956,10 @@ _OBJECT_PROPS = (
         default=False, update=_on_param_update)),
     ("bh_preset", lambda: EnumProperty(
         name="预设", items=P.PRESETS, default="ENERGY_DOME", update=_on_preset_update)),
+    ("bh_variation", lambda: IntProperty(
+        name="变化",
+        description="单个黑洞或轮廓物体的随机变化种子（同一种子可精确复现完全一致的外观）",
+        default=0, min=0, max=999999, soft_max=9999, update=_on_variation_update)),
     ("bh_ring_style", lambda: EnumProperty(
         name="光环样式", items=P.RING_STYLES, default="SPLIT", update=_on_param_update)),
     ("bh_split_arcs", lambda: BoolProperty(
@@ -920,7 +1008,7 @@ _OBJECT_PROPS = (
         name="分布方式", items=P.PARTICLE_LAYOUTS,
         default=P.DEFAULT_PARTICLE_LAYOUT, update=_on_param_update)),
     ("bh_particle_seed", lambda: IntProperty(
-        name="随机种子", description="随机重排碎石、闪光微尘与逸散粒子的分布与形态（与粒子时间配合生效）",
+        name="随机种子", description="默认跟随「变化」种子；设为非 0 时在「变化」基础上额外偏移粒子排布（与粒子时间配合生效）",
         default=P.DEFAULT_PARTICLE_SEED, min=0, soft_max=9999, update=_on_param_update)),
     ("bh_disturbance", lambda: EnumProperty(
         name="扰动", items=P.DISTURBANCES, default="NONE", update=_on_param_update)),
@@ -948,6 +1036,7 @@ _CLASSES = (
     BLACKHOLE_OT_delete_black_hole,
     BLACKHOLE_OT_apply_outline,
     BLACKHOLE_OT_remove_outline,
+    BLACKHOLE_OT_reroll_variation,
     BLACKHOLE_OT_organize_collections,
     BLACKHOLE_OT_freeze_particles,
     BLACKHOLE_PT_panel,

@@ -1,4 +1,6 @@
-"""Constants, enums, and presets for 黑洞能源 0.7.4."""
+"""Constants, enums, deterministic variation hash, and presets for 黑洞能源 0.7.5."""
+import colorsys
+import math
 
 DEFAULT_DIAMETER = 1.6
 # Lengths below are in units of the dark-disc radius.
@@ -23,20 +25,28 @@ IOR = 1.6
 BASE_WATTS = 320.0
 
 TAG = "black_hole_010"
-ROLE = "bh_role_074"
-VERSION_TAG = "bh_v074"
-OUTLINE_TAG = "bh_outline_074"
+ROLE = "bh_role_075"
+VERSION_TAG = "bh_v075"
+OUTLINE_TAG = "bh_outline_075"
 OUTLINE_SIZE_ATTR = "bh_outline_size"
 OUTLINE_CENTER_ATTR = "bh_outline_ctr"
-OUTLINE_ORIG_MATS_TAG = "bh_orig_mats_074"
-OUTLINE_ORIG_VIS_TAG = "bh_orig_vis_074"
+OUTLINE_ORIG_MATS_TAG = "bh_orig_mats_075"
+OUTLINE_ORIG_VIS_TAG = "bh_orig_vis_075"
 COLLECTION_ROOT_NAME = "黑洞"
-COLLECTION_ROOT_TAG = "bh_root_col_074"
-COLLECTION_OWNER_TAG = "bh_col_owner_074"
-COLLECTION_NAME_TAG = "bh_col_name_074"
-MATERIAL_TAG = "black_hole_optics_074"
-MATERIAL_STYLE_TAG = "bh_style_074"
-MATERIAL_KEY_TAG = "bh_mat_key_074"
+COLLECTION_ROOT_TAG = "bh_root_col_075"
+COLLECTION_OWNER_TAG = "bh_col_owner_075"
+COLLECTION_NAME_TAG = "bh_col_name_075"
+MATERIAL_TAG = "black_hole_optics_075"
+MATERIAL_STYLE_TAG = "bh_style_075"
+MATERIAL_KEY_TAG = "bh_mat_key_075"
+ANGLE_AUTO_VAL_TAG = "bh_angle_auto_075"
+
+# Variation shader attributes (3-float signed Vectors computed deterministically from bh_variation seed, zero shader rebuild!)
+VAR_A_ATTR = "bh_var_a"  # (hue_shift_spec, sat_scale_spec, arc_hue_phase)
+VAR_B_ATTR = "bh_var_b"  # (style_p1, style_p2, style_p3) in [-1, 1]
+VAR_C_ATTR = "bh_var_c"  # (ox, oy, oz) 3D noise/crystal/haze offset
+VAR_D_ATTR = "bh_var_d"  # (lobe_phase, arc_spread_mul, arc_bright_mul)
+VAR_E_ATTR = "bh_var_e"  # (style_p4, rim_phase_2, extra_phase)
 
 # Custom IDProperties (read by UI sliders and Cycles ShaderNodeAttribute)
 BRIGHT = "bh_brightness"
@@ -204,3 +214,59 @@ STYLE_SPECTRAL_GLOW = {
     "LAYERED": (1.0, 0.24, 0.20),
     "CONCENTRIC": (0.84, 0.86, 0.98),
 }
+
+
+def _hash_u01(seed, salt):
+    """Deterministic splitmix64-based hash -> float in [0.0, 1.0)."""
+    x = ((int(seed) & 0xFFFFFFFFFFFFFFFF) + ((int(salt) + 1) * 0x9E3779B97F4A7C15)) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    x = x ^ (x >> 31)
+    return (x & 0xFFFFFFFF) / 4294967296.0
+
+
+def variation_params(seed):
+    """Map integer 变化 seed deterministically to compact shader/angle parameters.
+    Same integer seed ALWAYS yields identical values across runs."""
+    s = int(seed)
+    u = [_hash_u01(s, i) for i in range(16)]
+    hue_shift_spec = (u[0] - 0.5) * 0.076     # ~ +-13.7 deg for 叠色 only
+    sat_scale_spec = 0.90 + u[1] * 0.20       # +-10% saturation for 叠色 only
+    arc_hue_phase = u[2]                      # [0, 1) along arcs & outline rim
+    lobe_phase = u[3] * (2.0 * math.pi)       # [0, 2pi) arc lobe / fan / merge phase
+
+    p1 = (u[4] - 0.5) * 2.0                   # [-1, +1]
+    p2 = (u[5] - 0.5) * 2.0                   # [-1, +1]
+    p3 = (u[6] - 0.5) * 2.0                   # [-1, +1]
+    p4 = (u[7] - 0.5) * 2.0                   # [-1, +1]
+
+    ox = (u[8] - 0.5) * 24.0
+    oy = (u[9] - 0.5) * 24.0
+    oz = (u[10] - 0.5) * 24.0
+
+    arc_spread_mul = 0.80 + u[11] * 0.44      # [0.80, 1.24]
+    arc_bright_mul = 0.84 + u[12] * 0.34      # [0.84, 1.18]
+    rim_phase_2 = u[13] * (2.0 * math.pi)     # [0, 2pi)
+    extra_phase = u[14]                       # [0, 1)
+
+    auto_angle = round((DEFAULT_RING_ANGLE + (u[15] - 0.5) * 320.0) % 360.0, 2)
+    return dict(
+        var_a=(hue_shift_spec, sat_scale_spec, arc_hue_phase),
+        var_b=(p1, p2, p3),
+        var_c=(ox, oy, oz),
+        var_d=(lobe_phase, arc_spread_mul, arc_bright_mul),
+        var_e=(p4, rim_phase_2, extra_phase),
+        auto_angle=auto_angle,
+        hue_shift_spec=hue_shift_spec,
+        sat_scale_spec=sat_scale_spec,
+    )
+
+
+def shift_rgb_hs(rgb, hue_shift, sat_scale):
+    """Apply subtle hue/saturation shift to an RGB tuple (used for 叠色 lighting/haze only)."""
+    h, s, v = colorsys.rgb_to_hsv(max(0.0, min(1.0, rgb[0])),
+                                  max(0.0, min(1.0, rgb[1])),
+                                  max(0.0, min(1.0, rgb[2])))
+    h = (h + hue_shift) % 1.0
+    s = max(0.0, min(1.0, s * sat_scale))
+    return colorsys.hsv_to_rgb(h, s, v)
