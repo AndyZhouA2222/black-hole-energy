@@ -1,4 +1,4 @@
-"""Constants, enums, deterministic variation hash, and presets for 黑洞能源 0.7.5."""
+"""Constants, enums, deterministic variation hash, and presets for 黑洞能源 0.7.6."""
 import colorsys
 import math
 
@@ -25,21 +25,21 @@ IOR = 1.6
 BASE_WATTS = 320.0
 
 TAG = "black_hole_010"
-ROLE = "bh_role_075"
-VERSION_TAG = "bh_v075"
-OUTLINE_TAG = "bh_outline_075"
+ROLE = "bh_role_076"
+VERSION_TAG = "bh_v076"
+OUTLINE_TAG = "bh_outline_076"
 OUTLINE_SIZE_ATTR = "bh_outline_size"
 OUTLINE_CENTER_ATTR = "bh_outline_ctr"
-OUTLINE_ORIG_MATS_TAG = "bh_orig_mats_075"
-OUTLINE_ORIG_VIS_TAG = "bh_orig_vis_075"
+OUTLINE_ORIG_MATS_TAG = "bh_orig_mats_076"
+OUTLINE_ORIG_VIS_TAG = "bh_orig_vis_076"
 COLLECTION_ROOT_NAME = "黑洞"
-COLLECTION_ROOT_TAG = "bh_root_col_075"
-COLLECTION_OWNER_TAG = "bh_col_owner_075"
-COLLECTION_NAME_TAG = "bh_col_name_075"
-MATERIAL_TAG = "black_hole_optics_075"
-MATERIAL_STYLE_TAG = "bh_style_075"
-MATERIAL_KEY_TAG = "bh_mat_key_075"
-ANGLE_AUTO_VAL_TAG = "bh_angle_auto_075"
+COLLECTION_ROOT_TAG = "bh_root_col_076"
+COLLECTION_OWNER_TAG = "bh_col_owner_076"
+COLLECTION_NAME_TAG = "bh_col_name_076"
+MATERIAL_TAG = "black_hole_optics_076"
+MATERIAL_STYLE_TAG = "bh_style_076"
+MATERIAL_KEY_TAG = "bh_mat_key_076"
+ANGLE_AUTO_VAL_TAG = "bh_angle_auto_076"
 
 # Variation shader attributes (3-float signed Vectors computed deterministically from bh_variation seed, zero shader rebuild!)
 VAR_A_ATTR = "bh_var_a"  # (hue_shift_spec, sat_scale_spec, arc_hue_phase)
@@ -244,8 +244,8 @@ def variation_params(seed):
     oy = (u[9] - 0.5) * 24.0
     oz = (u[10] - 0.5) * 24.0
 
-    arc_spread_mul = 0.80 + u[11] * 0.44      # [0.80, 1.24]
-    arc_bright_mul = 0.84 + u[12] * 0.34      # [0.84, 1.18]
+    arc_spread_mul = 0.68 + u[11] * 0.80      # [0.68, 1.48] wider arc fan range
+    arc_bright_mul = 0.80 + u[12] * 0.40      # [0.80, 1.20] +-20% brightness spread
     rim_phase_2 = u[13] * (2.0 * math.pi)     # [0, 2pi)
     extra_phase = u[14]                       # [0, 1)
 

@@ -1,12 +1,12 @@
 """Camera-ray emission, single-pass Cycles deflection, per-hole deterministic variation (变化 / 换一个),
-arbitrary-mesh outline mode with full preset styles, clean 视口预览, and collection management for 黑洞能源 0.7.5."""
+camera-aware disc clearance for particles/debris, arbitrary-mesh outline mode, and collection management for 黑洞能源 0.7.6."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 7, 5),
+    "version": (0, 7, 6),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
-    "description": "高性能多预设黑洞、每洞独立变化与一键换一个、保留核心外观的视口预览、随机粒子碎石、任意物体轮廓黑洞与集合管理",
+    "description": "高性能多预设黑洞、每洞独立变化与一键换一个、视口预览、相机避盘随机粒子碎石、任意物体轮廓黑洞与集合管理",
     "category": "Add Mesh",
 }
 
@@ -90,33 +90,35 @@ def _set_light_ui(obj, value):
         obj.update_tag()
 
 
-def is_outline_v075(obj):
+def is_outline_v076(obj):
     return bool(obj and obj.get(P.OUTLINE_TAG))
 
 
-def is_v075(obj):
+def is_v076(obj):
     return bool(obj and obj.get(VERSION_TAG) and not obj.get(P.OUTLINE_TAG))
 
 
 def sphere_for(obj):
-    if obj and (obj.get(ROLE) or obj.get("bh_role_074") or obj.get("bh_role_073") or obj.get("bh_role_072")
-                or obj.get("bh_role_071") or obj.get("bh_role_070") or obj.get("bh_role_060")
-                or obj.get("bh_role_050") or obj.get("bh_role_040") or obj.get("bh_role_030")
-                or (obj.type == "LIGHT" and obj.get(TAG))):
+    if obj and (obj.get(ROLE) or obj.get("bh_role_075") or obj.get("bh_role_074") or obj.get("bh_role_073")
+                or obj.get("bh_role_072") or obj.get("bh_role_071") or obj.get("bh_role_070")
+                or obj.get("bh_role_060") or obj.get("bh_role_050") or obj.get("bh_role_040")
+                or obj.get("bh_role_030") or (obj.type == "LIGHT" and obj.get(TAG))):
         obj = obj.parent
-    if obj and is_outline_v075(obj):
+    if obj and is_outline_v076(obj):
         return obj
     return obj if obj and obj.type == "MESH" and obj.get(TAG) else None
 
 
 # Aliases for script compatibility
-is_outline_v074 = is_outline_v075
-is_outline_v073 = is_outline_v075
-is_v074 = is_v075
-is_v073 = is_v075
-is_v072 = is_v075
-is_v071 = is_v075
-is_v070 = is_v075
+is_outline_v075 = is_outline_v076
+is_outline_v074 = is_outline_v076
+is_outline_v073 = is_outline_v076
+is_v075 = is_v076
+is_v074 = is_v076
+is_v073 = is_v076
+is_v072 = is_v076
+is_v071 = is_v076
+is_v070 = is_v076
 
 
 def _pick_fresh_variation(scene=None, exclude=None):
@@ -1068,7 +1070,7 @@ def _on_depsgraph_update(scene, depsgraph):
                 continue
             if mat_upd and obj.bh_debris and getattr(obj, "bh_debris_material", None) is None:
                 FX.sync_debris_material(obj)
-            if sc_upd and getattr(obj, "bh_particle_layout", P.DEFAULT_PARTICLE_LAYOUT) == "CAMERA":
+            if sc_upd:
                 FX.sync_scene_camera_for_hole(obj, scene=scene)
 
 

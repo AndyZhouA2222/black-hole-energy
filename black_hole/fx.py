@@ -1,4 +1,4 @@
-"""Optional static/animated FX child objects for 黑洞能源 0.7.5:
+"""Optional static/animated FX child objects for 黑洞能源 0.7.6:
 体积雾, 闪光微尘, 碎石, 逸散粒子 — with 视口预览 (Is Viewport),
 分布方式 (环绕一圈 3D / 面向相机), and organic randomness + 随机种子."""
 import math
@@ -54,7 +54,7 @@ def _vec_close(a, b, eps=1e-5):
 # ---------------------------------------------------------------------------
 
 def shared_haze_material():
-    label = "黑洞 · 体积雾 0.7.5"
+    label = "黑洞 · 体积雾 0.7.6"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "haze":
         return original
@@ -257,7 +257,55 @@ def _gn_camera_basis(tree, cam_obj_sock):
     # U = right = normalize(cross(up_ref, W)), V = up = normalize(cross(W, U))
     U = _gn_vec(tree, "NORMALIZE", _gn_vec(tree, "CROSS_PRODUCT", sw_up.outputs["Output"], W))
     V = _gn_vec(tree, "NORMALIZE", _gn_vec(tree, "CROSS_PRODUCT", W, U))
-    return U, V, W
+    return U, V, W, cam_len, has_cam
+
+
+def _gn_push_off_disc(tree, pos_vec, cam_info, r_clear_b, spread_b, idx_sock, user_seed_sock, seed_salt=4100):
+    """Push any piece in front of the black disc radially outward in perspective picture space
+    so particles/rocks/glowing orbs NEVER clutter the dark core from the scene camera's view.
+    Pieces behind the hole (depth_w <= -0.12 R) are left untouched (naturally occluded by the hole)."""
+    if cam_info is None or r_clear_b <= 0.0:
+        return pos_vec
+    U, V, W, cam_len, has_cam = cam_info
+    depth_w = _gn_vec(tree, "DOT_PRODUCT", pos_vec, W)
+    p_perp = _gn_vec(tree, "SUBTRACT", pos_vec, _gn_vec(tree, "SCALE", W, depth_w))
+    r_perp = _gn_vec(tree, "LENGTH", p_perp)
+
+    cam_safe = _gn_math(tree, "MAXIMUM", cam_len, 1.0)
+    denom = _gn_math(tree, "MAXIMUM", _gn_math(tree, "SUBTRACT", cam_safe, depth_w), _gn_math(tree, "MULTIPLY", cam_safe, 0.15))
+    scale_p = _gn_math(tree, "DIVIDE", cam_safe, denom)
+    r_pic = _gn_math(tree, "MULTIPLY", r_perp, scale_p)
+
+    r_clear_loc = float(r_clear_b) / P.VISIBLE
+    in_front = _gn_math(tree, "GREATER_THAN", depth_w, -0.12 / P.VISIBLE)
+    inside_disc = _gn_math(tree, "LESS_THAN", r_pic, r_clear_loc)
+    need_push = _gn_math(tree, "MULTIPLY", has_cam, _gn_math(tree, "MULTIPLY", in_front, inside_disc))
+
+    # Deterministic fallback direction if a piece lands dead-center on the camera axis
+    seed_f = user_seed_sock if user_seed_sock is not None else 0.0
+    ang_fb = _gn_math(tree, "ADD", _gn_math(tree, "MULTIPLY", idx_sock, 2.3999632), _gn_math(tree, "MULTIPLY", seed_f, 0.73))
+    dir_fb = _gn_vec(tree, "ADD", _gn_vec(tree, "SCALE", U, _gn_math(tree, "COSINE", ang_fb)),
+                     _gn_vec(tree, "SCALE", V, _gn_math(tree, "SINE", ang_fb)))
+    has_perp = _gn_math(tree, "GREATER_THAN", r_perp, 1e-4)
+    sw_dir = tree.nodes.new("GeometryNodeSwitch")
+    sw_dir.input_type = "VECTOR"
+    tree.links.new(has_perp, sw_dir.inputs["Switch"])
+    tree.links.new(dir_fb, sw_dir.inputs["False"])
+    tree.links.new(_gn_vec(tree, "NORMALIZE", p_perp), sw_dir.inputs["True"])
+    dir_perp = sw_dir.outputs["Output"]
+
+    # Organic radial scatter into the lively rim zone [r_clear_b, r_clear_b + spread_b] (no rigid ring!)
+    r_jitter = _gn_rand(tree, 0.0, float(spread_b), seed_salt, idx_sock, user_seed_sock)
+    r_target_pic = _gn_math(tree, "DIVIDE", _gn_math(tree, "ADD", float(r_clear_b), r_jitter), P.VISIBLE)
+    r_target_perp = _gn_math(tree, "DIVIDE", r_target_pic, scale_p)
+    p_pushed = _gn_vec(tree, "ADD", _gn_vec(tree, "SCALE", W, depth_w), _gn_vec(tree, "SCALE", dir_perp, r_target_perp))
+
+    sw_out = tree.nodes.new("GeometryNodeSwitch")
+    sw_out.input_type = "VECTOR"
+    tree.links.new(_gn_math(tree, "GREATER_THAN", need_push, 0.5), sw_out.inputs["Switch"])
+    tree.links.new(pos_vec, sw_out.inputs["False"])
+    tree.links.new(p_pushed, sw_out.inputs["True"])
+    return sw_out.outputs["Output"]
 
 
 def _gn_project_to_basis(tree, cx, cy_depth, cz, U, V, W):
@@ -412,7 +460,7 @@ def _build_spiral_points(tree, count, angle_sock, r_min, r_max, power_r, swirl_t
     ty = _gn_math(tree, "MULTIPLY", cy, -0.35)
 
     if layout_mode == "CAMERA" and cam_basis is not None:
-        U, V, W = cam_basis
+        U, V, W = cam_basis[:3]
         pos_vec = _gn_project_to_basis(tree, cx, cy, cz, U, V, W)
         tan_vec = _gn_project_to_basis(tree, tx, ty, tz, U, V, W)
     else:
@@ -454,6 +502,9 @@ def _build_spiral_points(tree, count, angle_sock, r_min, r_max, power_r, swirl_t
         tree.links.new(s_comb.outputs["Vector"], sw_pos.inputs["True"])
         pos_vec = sw_pos.outputs["Output"]
         tan_vec = arm_tan3
+
+    pos_vec = _gn_push_off_disc(tree, pos_vec, cam_basis, r_clear_b=0.98, spread_b=0.24,
+                                idx_sock=idx, user_seed_sock=user_seed_sock, seed_salt=seed_base + 4100)
 
     set_pos = tree.nodes.new("GeometryNodeSetPosition")
     tree.links.new(pts.outputs["Points"], set_pos.inputs["Geometry"])
@@ -517,7 +568,7 @@ def _build_spiral_points(tree, count, angle_sock, r_min, r_max, power_r, swirl_t
 # ---------------------------------------------------------------------------
 
 def shared_sparkles_material():
-    label = "黑洞 · 闪光微尘材质 0.7.5"
+    label = "黑洞 · 闪光微尘材质 0.7.6"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "sparkles":
         return original
@@ -550,7 +601,7 @@ def shared_sparkles_material():
 
 def shared_sparkles_gn(animated=False, layout_mode="AROUND"):
     ltag = "相机" if layout_mode == "CAMERA" else "环绕"
-    label = f"黑洞 · 闪光微尘 · {'动画' if animated else '静态'}·{ltag} 0.7.5"
+    label = f"黑洞 · 闪光微尘 · {'动画' if animated else '静态'}·{ltag} 0.7.6"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -564,15 +615,14 @@ def shared_sparkles_gn(animated=False, layout_mode="AROUND"):
     vp_sock.default_value = 0.0
     seed_sock = tree.interface.new_socket(name="随机种子", in_out="INPUT", socket_type="NodeSocketInt")
     seed_sock.default_value = P.DEFAULT_PARTICLE_SEED
-    if layout_mode == "CAMERA":
-        tree.interface.new_socket(name="参考相机", in_out="INPUT", socket_type="NodeSocketObject")
+    tree.interface.new_socket(name="参考相机", in_out="INPUT", socket_type="NodeSocketObject")
     tree.interface.new_socket(name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
 
     gin = tree.nodes.new("NodeGroupInput")
     gout = tree.nodes.new("NodeGroupOutput")
     t_eff = _gn_effective_time(tree, animated, gin.outputs["粒子时间"])
     cnt_sp = _gn_vp_count(tree, 190.0, 0.29, gin.outputs["视口预览"])
-    cam_basis = _gn_camera_basis(tree, gin.outputs["参考相机"]) if layout_mode == "CAMERA" else None
+    cam_basis = _gn_camera_basis(tree, gin.outputs["参考相机"])
 
     pts, rot, scale = _build_spiral_points(
         tree, count=cnt_sp, angle_sock=gin.outputs["光环角度"],
@@ -628,7 +678,7 @@ def create_sparkles(context, sphere, collection=None):
 # ---------------------------------------------------------------------------
 
 def default_rock_material():
-    label = "黑洞 · 默认碎石 0.7.5"
+    label = "黑洞 · 默认碎石 0.7.6"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "default_rock":
         return original
@@ -696,7 +746,7 @@ def _rock_chunk_proto(tree):
 
 def shared_debris_gn(animated=False, layout_mode="AROUND"):
     ltag = "相机" if layout_mode == "CAMERA" else "环绕"
-    label = f"黑洞 · 碎石 · {'动画' if animated else '静态'}·{ltag} 0.7.5"
+    label = f"黑洞 · 碎石 · {'动画' if animated else '静态'}·{ltag} 0.7.6"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -712,8 +762,7 @@ def shared_debris_gn(animated=False, layout_mode="AROUND"):
     vp_sock.default_value = 0.0
     seed_sock = tree.interface.new_socket(name="随机种子", in_out="INPUT", socket_type="NodeSocketInt")
     seed_sock.default_value = P.DEFAULT_PARTICLE_SEED
-    if layout_mode == "CAMERA":
-        tree.interface.new_socket(name="参考相机", in_out="INPUT", socket_type="NodeSocketObject")
+    tree.interface.new_socket(name="参考相机", in_out="INPUT", socket_type="NodeSocketObject")
     tree.interface.new_socket(name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
 
     gin = tree.nodes.new("NodeGroupInput")
@@ -723,7 +772,7 @@ def shared_debris_gn(animated=False, layout_mode="AROUND"):
     cnt_a = _gn_vp_count(tree, 54.0, 0.33, gin.outputs["视口预览"])
     cnt_s = _gn_vp_count(tree, 10.0, 0.40, gin.outputs["视口预览"])
     cnt_d = _gn_vp_count(tree, 130.0, 0.25, gin.outputs["视口预览"])
-    cam_basis = _gn_camera_basis(tree, gin.outputs["参考相机"]) if layout_mode == "CAMERA" else None
+    cam_basis = _gn_camera_basis(tree, gin.outputs["参考相机"])
 
     rock_mesh = _rock_chunk_proto(tree)
 
@@ -764,7 +813,7 @@ def shared_debris_gn(animated=False, layout_mode="AROUND"):
     sin_s, cos_s = _gn_math(tree, "SINE", ang_s), _gn_math(tree, "COSINE", ang_s)
 
     if layout_mode == "CAMERA" and cam_basis is not None:
-        U, V, W = cam_basis
+        U, V, W = cam_basis[:3]
         sy_c = _gn_math(tree, "DIVIDE", _gn_rand(tree, -0.24, 0.24, 862, idx_s, useed), P.VISIBLE)
         pos_s_vec = _gn_project_to_basis(tree, _gn_math(tree, "MULTIPLY", rad_s, sin_s), sy_c,
                                          _gn_math(tree, "MULTIPLY", rad_s, cos_s), U, V, W)
@@ -776,6 +825,9 @@ def shared_debris_gn(animated=False, layout_mode="AROUND"):
         tree.links.new(_gn_math(tree, "MULTIPLY", rad_s, cos_el_s), p_s.inputs["Y"])
         tree.links.new(_gn_math(tree, "MULTIPLY", _gn_math(tree, "MULTIPLY", rad_s, sin_el_s), cos_s), p_s.inputs["Z"])
         pos_s_vec = p_s.outputs["Vector"]
+
+    pos_s_vec = _gn_push_off_disc(tree, pos_s_vec, cam_basis, r_clear_b=1.02, spread_b=0.22,
+                                  idx_sock=idx_s, user_seed_sock=useed, seed_salt=4860)
 
     set_s = tree.nodes.new("GeometryNodeSetPosition")
     tree.links.new(pts_s.outputs["Points"], set_s.inputs["Geometry"])
@@ -931,9 +983,7 @@ def _sync_gn_camera(child, cam_obj):
 
 
 def sync_scene_camera_for_hole(sphere, scene=None):
-    """Cheaply update '参考相机' on CAMERA-mode FX children ONLY when scene.camera changed."""
-    if getattr(sphere, "bh_particle_layout", P.DEFAULT_PARTICLE_LAYOUT) != "CAMERA":
-        return
+    """Cheaply update '参考相机' on FX children ONLY when scene.camera changed (for both layouts)."""
     sc = scene or bpy.context.scene
     cam = sc.camera if sc else None
     for child in sphere.children:
@@ -1005,8 +1055,7 @@ def sync_fx_children(sphere, force_full=False, scene=None):
                 dirty |= _sync_gn_float(child, "粒子时间", p_time)
                 dirty |= _sync_gn_float(child, "视口预览", vp_val)
                 dirty |= _sync_gn_int(child, "随机种子", p_seed)
-                if p_layout == "CAMERA":
-                    dirty |= _sync_gn_camera(child, cam)
+                dirty |= _sync_gn_camera(child, cam)
             if not _vec_close(child.get(P.MAIN_COL_ATTR), mc):
                 child[P.MAIN_COL_ATTR] = mc
                 dirty = True
@@ -1022,8 +1071,7 @@ def sync_fx_children(sphere, force_full=False, scene=None):
                 dirty |= _sync_gn_float(child, "粒子时间", p_time)
                 dirty |= _sync_gn_float(child, "视口预览", vp_val)
                 dirty |= _sync_gn_int(child, "随机种子", p_seed)
-                if p_layout == "CAMERA":
-                    dirty |= _sync_gn_camera(child, cam)
+                dirty |= _sync_gn_camera(child, cam)
             if dirty:
                 child.update_tag()
         elif role == "escape":
@@ -1034,8 +1082,7 @@ def sync_fx_children(sphere, force_full=False, scene=None):
                 dirty |= _sync_gn_float(child, "数量", escape_amt)
                 dirty |= _sync_gn_float(child, "视口预览", vp_val)
                 dirty |= _sync_gn_int(child, "随机种子", p_seed)
-                if p_layout == "CAMERA":
-                    dirty |= _sync_gn_camera(child, cam)
+                dirty |= _sync_gn_camera(child, cam)
             if abs(float(child.get(P.SCHEME_ATTR, -1.0)) - scheme_idx) > 1e-5:
                 child[P.SCHEME_ATTR] = scheme_idx
                 dirty = True
@@ -1060,7 +1107,7 @@ def sync_fx_children(sphere, force_full=False, scene=None):
 # ---------------------------------------------------------------------------
 
 def shared_escape_hole_material():
-    label = "黑洞 · 逸散黑洞粒子材质 0.7.5"
+    label = "黑洞 · 逸散黑洞粒子材质 0.7.6"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "escape_hole":
         return original
@@ -1130,7 +1177,7 @@ def shared_escape_hole_material():
 
 
 def shared_escape_dot_material():
-    label = "黑洞 · 逸散发光粒子材质 0.7.5"
+    label = "黑洞 · 逸散发光粒子材质 0.7.6"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "escape_dot":
         return original
@@ -1188,7 +1235,7 @@ def shared_escape_dot_material():
 def _build_escape_cloud(tree, count_sock, r_min, r_max, power_r, seed_base,
                         size_near, size_far, t_eff, y_depth=0.65,
                         layout_mode="AROUND", cam_basis=None, user_seed_sock=None,
-                        size_pow=2.15):
+                        size_pow=2.15, r_clear_b=1.00, spread_b=0.24):
     line = tree.nodes.new("GeometryNodeMeshLine")
     line.count_mode = "TOTAL"
     line.mode = "OFFSET"
@@ -1228,7 +1275,7 @@ def _build_escape_cloud(tree, count_sock, r_min, r_max, power_r, seed_base,
     cos_t = _gn_math(tree, "COSINE", theta)
 
     if layout_mode == "CAMERA" and cam_basis is not None:
-        U, V, W = cam_basis
+        U, V, W = cam_basis[:3]
         cx = _gn_math(tree, "MULTIPLY", r, sin_t)
         cz = _gn_math(tree, "MULTIPLY", r, cos_t)
         y_raw = _gn_rand(tree, -1.0, 1.0, seed_base + 3, idx, user_seed_sock)
@@ -1248,6 +1295,9 @@ def _build_escape_cloud(tree, count_sock, r_min, r_max, power_r, seed_base,
         tree.links.new(_gn_math(tree, "MULTIPLY", r, cos_el), p_comb.inputs["Y"])
         tree.links.new(_gn_math(tree, "MULTIPLY", _gn_math(tree, "MULTIPLY", r, sin_el), cos_t), p_comb.inputs["Z"])
         pos_vec = p_comb.outputs["Vector"]
+
+    pos_vec = _gn_push_off_disc(tree, pos_vec, cam_basis, r_clear_b=r_clear_b, spread_b=spread_b,
+                                idx_sock=idx, user_seed_sock=user_seed_sock, seed_salt=seed_base + 5100)
 
     set_p = tree.nodes.new("GeometryNodeSetPosition")
     tree.links.new(pts.outputs["Points"], set_p.inputs["Geometry"])
@@ -1269,7 +1319,7 @@ def _build_escape_cloud(tree, count_sock, r_min, r_max, power_r, seed_base,
 
 def shared_escape_gn(animated=False, layout_mode="AROUND"):
     ltag = "相机" if layout_mode == "CAMERA" else "环绕"
-    label = f"黑洞 · 逸散粒子 · {'动画' if animated else '静态'}·{ltag} 0.7.5"
+    label = f"黑洞 · 逸散粒子 · {'动画' if animated else '静态'}·{ltag} 0.7.6"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -1283,8 +1333,7 @@ def shared_escape_gn(animated=False, layout_mode="AROUND"):
     vp_sock.default_value = 0.0
     seed_sock = tree.interface.new_socket(name="随机种子", in_out="INPUT", socket_type="NodeSocketInt")
     seed_sock.default_value = P.DEFAULT_PARTICLE_SEED
-    if layout_mode == "CAMERA":
-        tree.interface.new_socket(name="参考相机", in_out="INPUT", socket_type="NodeSocketObject")
+    tree.interface.new_socket(name="参考相机", in_out="INPUT", socket_type="NodeSocketObject")
     tree.interface.new_socket(name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
 
     gin = tree.nodes.new("NodeGroupInput")
@@ -1292,7 +1341,7 @@ def shared_escape_gn(animated=False, layout_mode="AROUND"):
     amt = _gn_math(tree, "MAXIMUM", gin.outputs["数量"], 0.05)
     t_eff = _gn_effective_time(tree, animated, gin.outputs["粒子时间"])
     useed = gin.outputs["随机种子"]
-    cam_basis = _gn_camera_basis(tree, gin.outputs["参考相机"]) if layout_mode == "CAMERA" else None
+    cam_basis = _gn_camera_basis(tree, gin.outputs["参考相机"])
 
     base_ico = tree.nodes.new("GeometryNodeMeshIcoSphere")
     base_ico.inputs["Radius"].default_value = 1.0
@@ -1363,12 +1412,13 @@ def shared_escape_gn(animated=False, layout_mode="AROUND"):
     tree.links.new(store_d.outputs["Geometry"], store_df.inputs["Geometry"])
     tree.links.new(fade_d, store_df.inputs["Value"])
 
-    # Branch 3: Large soft glowing orbs
+    # Branch 3: Large soft glowing orbs (pushed at least 1.18 R out in picture space so they never clutter the disc!)
     c_big = _gn_vp_count(tree, _gn_math(tree, "MULTIPLY", amt, 9.0), 0.44, gin.outputs["视口预览"])
     pts_b, sc_b, fade_b = _build_escape_cloud(
         tree, c_big, r_min=1.18, r_max=2.16, power_r=1.35, seed_base=1040,
         size_near=0.285, size_far=0.095, t_eff=t_eff, y_depth=0.58,
         layout_mode=layout_mode, cam_basis=cam_basis, user_seed_sock=useed, size_pow=1.85,
+        r_clear_b=1.18, spread_b=0.28,
     )
     inst_b = tree.nodes.new("GeometryNodeInstanceOnPoints")
     tree.links.new(pts_b, inst_b.inputs["Points"])
