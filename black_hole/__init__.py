@@ -1,13 +1,14 @@
 """Camera-ray emission, single-pass Cycles deflection, per-hole deterministic variation (变化 / 换一个),
 camera-aware disc clearance, full shape-driven outline halo shells & FX, rainbow rim accent (彩边强度),
-and collection management for 黑洞能源 0.7.8."""
+metaball-like black-hole merging (融合), array/mirror collection instancing (阵列/镜像),
+and collection management for 黑洞能源 0.7.9."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 7, 8),
+    "version": (0, 7, 9),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
-    "description": "高性能多预设黑洞、任意物体完整形状光环壳、彩边强度、每洞独立变化与集合管理",
+    "description": "高性能多预设黑洞、融球融合、阵列与镜像实例化、任意物体光环壳、彩边强度与集合管理",
     "category": "Add Mesh",
 }
 
@@ -22,12 +23,14 @@ from . import presets as P
 from . import shaders as S
 from . import fx as FX
 from . import collections as COL
+from . import groups as GRP
 
 if "bpy" in locals():
     importlib.reload(P)
     importlib.reload(S)
     importlib.reload(FX)
     importlib.reload(COL)
+    importlib.reload(GRP)
 
 # Re-export constants and Graph for compatibility with existing test scripts.
 DEFAULT_DIAMETER = P.DEFAULT_DIAMETER
@@ -45,6 +48,7 @@ Graph = S.Graph
 
 _APPLYING_PRESET = False
 _RECONCILING_COLS = False
+_SYNCING_GROUPS = False
 _SYS_RNG = random.SystemRandom()
 
 _OUTLINE_ALLOWED_TYPES = {"MESH", "FONT", "CURVE", "SURFACE", "META"}
@@ -91,40 +95,54 @@ def _set_light_ui(obj, value):
         obj.update_tag()
 
 
-def is_outline_v078(obj):
+def is_outline_v079(obj):
     return bool(obj and obj.get(P.OUTLINE_TAG))
 
 
-def is_v078(obj):
+def is_v079(obj):
     return bool(obj and obj.get(VERSION_TAG) and not obj.get(P.OUTLINE_TAG))
 
 
+def ctrl_for(obj):
+    """Return active Array or Mirror controller if obj is one (or a copy/particle child of one)."""
+    cur = obj
+    for _ in range(3):
+        if cur is None:
+            return None
+        if GRP.is_array_or_mirror(cur):
+            return cur
+        cur = cur.parent
+    return None
+
+
 def sphere_for(obj):
-    if obj and (obj.get(ROLE) or obj.get("bh_role_077") or obj.get("bh_role_076") or obj.get("bh_role_075")
-                or obj.get("bh_role_074") or obj.get("bh_role_073") or obj.get("bh_role_072")
-                or obj.get("bh_role_071") or obj.get("bh_role_070") or obj.get("bh_role_060")
-                or obj.get("bh_role_050") or obj.get("bh_role_040") or obj.get("bh_role_030")
-                or (obj.type == "LIGHT" and obj.get(TAG))):
+    if obj and (obj.get(ROLE) or obj.get("bh_role_078") or obj.get("bh_role_077") or obj.get("bh_role_076")
+                or obj.get("bh_role_075") or obj.get("bh_role_074") or obj.get("bh_role_073")
+                or obj.get("bh_role_072") or obj.get("bh_role_071") or obj.get("bh_role_070")
+                or obj.get("bh_role_060") or obj.get("bh_role_050") or obj.get("bh_role_040")
+                or obj.get("bh_role_030") or (obj.type == "LIGHT" and obj.get(TAG))):
         obj = obj.parent
-    if obj and is_outline_v078(obj):
+    if obj and is_outline_v079(obj):
         return obj
     return obj if obj and obj.type == "MESH" and obj.get(TAG) else None
 
 
 # Aliases for script compatibility
-is_outline_v077 = is_outline_v078
-is_outline_v076 = is_outline_v078
-is_outline_v075 = is_outline_v078
-is_outline_v074 = is_outline_v078
-is_outline_v073 = is_outline_v078
-is_v077 = is_v078
-is_v076 = is_v078
-is_v075 = is_v078
-is_v074 = is_v078
-is_v073 = is_v078
-is_v072 = is_v078
-is_v071 = is_v078
-is_v070 = is_v078
+is_outline_v078 = is_outline_v079
+is_outline_v077 = is_outline_v079
+is_outline_v076 = is_outline_v079
+is_outline_v075 = is_outline_v079
+is_outline_v074 = is_outline_v079
+is_outline_v073 = is_outline_v079
+is_v078 = is_v079
+is_v077 = is_v079
+is_v076 = is_v079
+is_v075 = is_v079
+is_v074 = is_v079
+is_v073 = is_v079
+is_v072 = is_v079
+is_v071 = is_v079
+is_v070 = is_v079
 
 
 def _pick_fresh_variation(scene=None, exclude=None):
@@ -238,6 +256,9 @@ def sync_outline_object(obj, force_full=False):
         obj.material_slots[0].material = mat
         dirty = True
 
+    if GRP.is_merge_group(obj):
+        dirty |= FX._set_gn_material(obj, "材质", mat)
+
     S.sync_light_colors(obj)
     # Gravity refraction is intentionally disabled on outline objects (single-layer low-poly shell
     # produces visible outer seams & concave discontinuities on Torus/Cube/Text).
@@ -279,6 +300,7 @@ def sync_black_hole(obj, force_full=False):
         gravity_on=gravity_on,
         light_on=light_on,
         rainbow_on=(float(obj.bh_rainbow_rim) > 1e-4),
+        inst_var_on=(float(obj.get(P.INSTANCE_VAR_ATTR, 0.0)) > 0.5),
     )
     if obj.data:
         mats = obj.data.materials
@@ -302,6 +324,19 @@ def sync_black_hole(obj, force_full=False):
 
     S.sync_light_colors(obj)
     FX.sync_fx_children(obj, force_full=force_full)
+
+    # Keep any live Array / Mirror controllers sourcing this sphere synchronized immediately!
+    global _SYNCING_GROUPS
+    if not _SYNCING_GROUPS:
+        _SYNCING_GROUPS = True
+        try:
+            sc = getattr(bpy.context, "scene", None)
+            if sc is not None:
+                for ob in list(sc.objects):
+                    if GRP.is_array_or_mirror(ob) and ob.get(P.ARRAY_SOURCE_TAG) == obj.name:
+                        GRP.sync_array_mirror(ob, sync_black_hole, scene=sc)
+        finally:
+            _SYNCING_GROUPS = False
 
     if dirty:
         obj.update_tag()
@@ -362,10 +397,108 @@ def _on_variation_update(obj, context):
 def _on_param_update(obj, context):
     if _APPLYING_PRESET:
         return
-    if is_outline_v073(obj):
+    if GRP.is_merge_group(obj):
+        GRP.sync_merge_group(obj, sync_outline_object)
+    elif is_outline_v073(obj):
         sync_outline_object(obj)
     elif is_v073(obj):
         sync_black_hole(obj)
+
+
+def _on_merge_update(obj, context):
+    if _APPLYING_PRESET:
+        return
+    if GRP.is_merge_group(obj):
+        GRP.sync_merge_group(obj, sync_outline_object)
+
+
+def _on_array_mirror_update(obj, context):
+    global _SYNCING_GROUPS
+    if _APPLYING_PRESET or _SYNCING_GROUPS:
+        return
+    if GRP.is_array_or_mirror(obj):
+        _SYNCING_GROUPS = True
+        try:
+            GRP.sync_array_mirror(obj, sync_black_hole, scene=getattr(context, "scene", None))
+        finally:
+            _SYNCING_GROUPS = False
+
+
+def _clone_sphere_for_realize(context, src, loc, scl, var_look=False, var_part=False, copy_idx=1):
+    """Create a real independent editable black hole cloned from src for the 实化 operator."""
+    global _APPLYING_PRESET
+    scene = context.scene
+    hole_name = COL.next_hole_name(scene)
+    child_col = COL.create_child_collection(scene, hole_name, hole_name)
+
+    core_mesh = ball_core_two_slot("黑洞 · 核心", CONTACT_B, CARRIER, u_seg=64, v_seg=32)
+    sphere = bpy.data.objects.new(hole_name, core_mesh)
+    child_col.objects.link(sphere)
+    sphere.visible_diffuse = sphere.visible_shadow = sphere.visible_volume_scatter = False
+    sphere.location = loc
+    sx, sy, sz = abs(src.scale.x), abs(src.scale.y), abs(src.scale.z)
+    sphere.scale = (sx * scl[0], sy * scl[1], sz * scl[2])
+
+    init_var = _pick_fresh_variation(scene) if var_look else int(src.bh_variation)
+    init_vp = P.variation_params(init_var)
+
+    sphere[TAG] = True
+    sphere[VERSION_TAG] = True
+    sphere[P.COLLECTION_NAME_TAG] = child_col.name
+    sphere[BRIGHT] = float(src.get(BRIGHT, 1.0))
+    sphere.id_properties_ui(BRIGHT).update(min=0, soft_max=4)
+    sphere[CLEAR] = float(src.get(CLEAR, DEFAULT_CLEAR))
+    sphere.id_properties_ui(CLEAR).update(min=0, max=1)
+    sphere[GRAVITY] = float(src.get(GRAVITY, DEFAULT_GRAVITY))
+    sphere.id_properties_ui(GRAVITY).update(min=0, max=1)
+    sphere[RING_ANGLE] = float(init_vp["auto_angle"]) if var_look else float(src.get(RING_ANGLE, DEFAULT_RING_ANGLE))
+    sphere[P.ANGLE_AUTO_VAL_TAG] = float(init_vp["auto_angle"])
+    sphere.id_properties_ui(RING_ANGLE).update(min=0.0, max=360.0)
+    sphere[RING_THICKNESS] = float(src.get(RING_THICKNESS, DEFAULT_RING_THICKNESS))
+    sphere.id_properties_ui(RING_THICKNESS).update(min=0.1, soft_min=0.3, soft_max=3.0, max=5.0)
+    sphere[LIGHT] = bool(src.get(LIGHT, True))
+    sphere[P.LIGHT_MULT_ATTR] = float(src.get(P.LIGHT_MULT_ATTR, 1.0))
+    sphere[P.INSTANCE_VAR_ATTR] = 0.0
+
+    _APPLYING_PRESET = True
+    try:
+        sphere.bh_preset = src.bh_preset
+        sphere.bh_variation = init_var
+        sphere.bh_ring_style = src.bh_ring_style
+        sphere.bh_color_scheme = src.bh_color_scheme
+        sphere.bh_main_color = tuple(src.bh_main_color)
+        sphere.bh_glow_color = tuple(src.bh_glow_color)
+        sphere.bh_inner_color = tuple(src.bh_inner_color)
+        sphere.bh_split_arcs = bool(src.bh_split_arcs)
+        sphere.bh_rainbow_rim = float(src.bh_rainbow_rim)
+        sphere.bh_arc_gap_len = float(src.bh_arc_gap_len)
+        sphere.bh_arc_gap_pos = float(src.bh_arc_gap_pos)
+        sphere.bh_haze = bool(src.bh_haze)
+        sphere.bh_sparkles = bool(src.bh_sparkles)
+        sphere.bh_crystal = bool(src.bh_crystal)
+        sphere.bh_debris = bool(src.bh_debris)
+        sphere.bh_debris_material = src.bh_debris_material
+        sphere.bh_escape_particles = bool(src.bh_escape_particles)
+        sphere.bh_escape_amount = float(src.bh_escape_amount)
+        sphere.bh_particle_anim = bool(src.bh_particle_anim)
+        sphere.bh_particle_time = float(src.bh_particle_time)
+        sphere.bh_particle_layout = src.bh_particle_layout
+        sphere.bh_particle_seed = (int(src.bh_particle_seed) + copy_idx * 97 + 13) if var_part else int(src.bh_particle_seed)
+        sphere.bh_disturbance = src.bh_disturbance
+        sphere.bh_surface_type = src.bh_surface_type
+        sphere.bh_surface_strength = float(src.bh_surface_strength)
+        sphere.bh_surface_color = tuple(src.bh_surface_color)
+        sphere.bh_contour_width = float(src.bh_contour_width)
+        sphere.bh_surface_scale = float(src.bh_surface_scale)
+        sphere.bh_surface_bump = float(src.bh_surface_bump)
+        sphere.bh_surface_invert = bool(src.bh_surface_invert)
+        sphere.bh_surface_image = src.bh_surface_image
+        sphere.bh_viewport_preview = bool(src.bh_viewport_preview)
+    finally:
+        _APPLYING_PRESET = False
+
+    _attach_sphere_helpers(scene, sphere, child_col)
+    return sphere
 
 
 def ball(name, *radii, u_seg=64, v_seg=32):
@@ -840,6 +973,188 @@ class BLACKHOLE_OT_freeze_particles(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class BLACKHOLE_OT_merge_selected(bpy.types.Operator):
+    bl_idname = "blackhole.merge_selected"
+    bl_label = "融合选中黑洞"
+    bl_description = "将选中的多个黑洞（或当前阵列/镜像副本）合并为可实时跟随移动与缩放的融球融合组"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def _collect_members(cls, context):
+        ctrl = ctrl_for(context.active_object)
+        if ctrl is not None:
+            src = GRP.get_source_sphere(ctrl)
+            copies = sorted(
+                [c for c in ctrl.children if c.get(P.ARRAY_COPY_TAG) is not None],
+                key=lambda o: int(o.get(P.ARRAY_COPY_TAG, 0)),
+            )
+            if src is not None and copies:
+                return [src] + copies
+        members = []
+        for o in context.selected_objects:
+            sp = sphere_for(o)
+            if sp and is_v079(sp) and sp not in members:
+                members.append(sp)
+        act = sphere_for(context.active_object)
+        if act and is_v079(act) and act not in members:
+            members.insert(0, act)
+        return members
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == "OBJECT" and len(cls._collect_members(context)) >= 2
+
+    def execute(self, context):
+        global _APPLYING_PRESET
+        members = self._collect_members(context)
+        if len(members) < 2:
+            return {"CANCELLED"}
+        _APPLYING_PRESET = True
+        try:
+            grp = GRP.create_merge_group(context, members, sync_outline_object)
+        finally:
+            _APPLYING_PRESET = False
+        if grp is None:
+            return {"CANCELLED"}
+        GRP.sync_merge_group(grp, sync_outline_object)
+        for s in context.selected_objects:
+            s.select_set(False)
+        grp.select_set(True)
+        context.view_layer.objects.active = grp
+        return {"FINISHED"}
+
+
+class BLACKHOLE_OT_split_merge_group(bpy.types.Operator):
+    bl_idname = "blackhole.split_merge_group"
+    bl_label = "拆分融合组"
+    bl_description = "移除当前融合组并完整恢复各成员黑洞球体"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        obj = sphere_for(context.active_object)
+        return bool(context.mode == "OBJECT" and GRP.is_merge_group(obj))
+
+    def execute(self, context):
+        obj = sphere_for(context.active_object)
+        if not GRP.is_merge_group(obj):
+            return {"CANCELLED"}
+        members = GRP.split_merge_group(context.scene, obj)
+        if members:
+            for s in context.selected_objects:
+                s.select_set(False)
+            for m in members:
+                if m.name in context.scene.objects and not m.hide_viewport:
+                    m.select_set(True)
+            context.view_layer.objects.active = members[0]
+        return {"FINISHED"}
+
+
+class BLACKHOLE_OT_create_array(bpy.types.Operator):
+    bl_idname = "blackhole.create_array"
+    bl_label = "阵列"
+    bl_description = "以集合实例化方式实时阵列当前黑洞（完整保留光环、照明、体积雾与粒子，支持外观/粒子独立变化）"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        obj = sphere_for(context.active_object)
+        return bool(context.mode == "OBJECT" and is_v079(obj))
+
+    def execute(self, context):
+        global _APPLYING_PRESET
+        src = sphere_for(context.active_object)
+        if not is_v079(src):
+            return {"CANCELLED"}
+        _APPLYING_PRESET = True
+        try:
+            ctrl = GRP.create_array_or_mirror(context, src, "ARRAY", sync_black_hole)
+        finally:
+            _APPLYING_PRESET = False
+        GRP.sync_array_mirror(ctrl, sync_black_hole, scene=context.scene)
+        for s in context.selected_objects:
+            s.select_set(False)
+        ctrl.select_set(True)
+        context.view_layer.objects.active = ctrl
+        return {"FINISHED"}
+
+
+class BLACKHOLE_OT_create_mirror(bpy.types.Operator):
+    bl_idname = "blackhole.create_mirror"
+    bl_label = "镜像"
+    bl_description = "以负缩放集合实例化方式实时镜像当前黑洞（完整保留光环方位、细弧、照明与粒子）"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        obj = sphere_for(context.active_object)
+        return bool(context.mode == "OBJECT" and is_v079(obj))
+
+    def execute(self, context):
+        global _APPLYING_PRESET
+        src = sphere_for(context.active_object)
+        if not is_v079(src):
+            return {"CANCELLED"}
+        _APPLYING_PRESET = True
+        try:
+            ctrl = GRP.create_array_or_mirror(context, src, "MIRROR", sync_black_hole)
+        finally:
+            _APPLYING_PRESET = False
+        GRP.sync_array_mirror(ctrl, sync_black_hole, scene=context.scene)
+        for s in context.selected_objects:
+            s.select_set(False)
+        ctrl.select_set(True)
+        context.view_layer.objects.active = ctrl
+        return {"FINISHED"}
+
+
+class BLACKHOLE_OT_realize_array_mirror(bpy.types.Operator):
+    bl_idname = "blackhole.realize_array_mirror"
+    bl_label = "实化"
+    bl_description = "将阵列或镜像副本转换为各自独立可编辑的黑洞物体（各自拥有独立子集合）"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.mode == "OBJECT" and ctrl_for(context.active_object) is not None)
+
+    def execute(self, context):
+        ctrl = ctrl_for(context.active_object)
+        if ctrl is None:
+            return {"CANCELLED"}
+        realized = GRP.realize_array_mirror(context, ctrl, _clone_sphere_for_realize, sync_black_hole)
+        if realized:
+            for s in context.selected_objects:
+                s.select_set(False)
+            for sp in realized:
+                sp.select_set(True)
+            context.view_layer.objects.active = realized[0]
+        return {"FINISHED"}
+
+
+class BLACKHOLE_OT_remove_array_mirror(bpy.types.Operator):
+    bl_idname = "blackhole.remove_array_mirror"
+    bl_label = "移除阵列/镜像"
+    bl_description = "删除当前阵列或镜像及其副本集合，原黑洞保持不变"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.mode == "OBJECT" and ctrl_for(context.active_object) is not None)
+
+    def execute(self, context):
+        ctrl = ctrl_for(context.active_object)
+        if ctrl is None:
+            return {"CANCELLED"}
+        src = GRP.remove_array_mirror(context.scene, ctrl, sync_black_hole)
+        if src is not None and src.name in context.scene.objects:
+            for s in context.selected_objects:
+                s.select_set(False)
+            src.select_set(True)
+            context.view_layer.objects.active = src
+        return {"FINISHED"}
+
+
 class BLACKHOLE_PT_panel(bpy.types.Panel):
     bl_label = "黑洞能源"
     bl_space_type = "VIEW_3D"
@@ -851,17 +1166,74 @@ class BLACKHOLE_PT_panel(bpy.types.Panel):
         row_top = layout.row(align=True)
         row_top.operator("mesh.add_black_hole", icon="MESH_UVSPHERE")
         obj = sphere_for(context.active_object)
+        ctrl = ctrl_for(context.active_object)
         if obj and not is_outline_v073(obj):
             row_top.operator("blackhole.delete_black_hole", text="", icon="TRASH")
 
         row_out = layout.row(align=True)
         row_out.operator("blackhole.apply_outline", text="给选中物体加黑洞效果")
-        if obj and is_outline_v073(obj):
+        if obj and is_outline_v073(obj) and not GRP.is_merge_group(obj):
             row_out.operator("blackhole.remove_outline", text="移除")
+
+        # 0.7.9 Group / Array / Mirror quick bar
+        row_grp = layout.row(align=True)
+        row_grp.operator("blackhole.merge_selected", text="融合选中黑洞", icon="META_BALL")
+        if obj and is_v079(obj):
+            row_am = layout.row(align=True)
+            row_am.operator("blackhole.create_array", text="阵列", icon="MOD_ARRAY")
+            row_am.operator("blackhole.create_mirror", text="镜像", icon="MOD_MIRROR")
+
+        # Warning if user added Blender's built-in Array or Mirror modifier to a black hole sphere!
+        if obj and is_v079(obj):
+            has_bad_mod = any(m.type in ("ARRAY", "MIRROR") for m in obj.modifiers)
+            if has_bad_mod:
+                wbox = layout.box()
+                wbox.label(text="内置阵列/镜像修改器会破坏黑洞着色", icon="ERROR")
+                wbox.label(text="请改用上方「阵列 / 镜像」按钮")
+
+        # Active Array or Mirror Controller UI
+        if ctrl is not None:
+            is_arr = GRP.is_array_ctrl(ctrl)
+            box = layout.box()
+            box.label(text="当前：黑洞阵列" if is_arr else "当前：黑洞镜像",
+                      icon="MOD_ARRAY" if is_arr else "MOD_MIRROR")
+            if is_arr:
+                box.prop(ctrl, "bh_array_mode", text="方式")
+                box.prop(ctrl, "bh_array_count", text="数量")
+                if ctrl.bh_array_mode == "LINEAR":
+                    box.prop(ctrl, "bh_array_axis", text="轴向")
+                    box.prop(ctrl, "bh_array_spacing", text="间距")
+                else:
+                    box.prop(ctrl, "bh_array_radius", text="半径")
+                    box.prop(ctrl, "bh_array_angle", text="角度", slider=True)
+            else:
+                row_ax = box.row(align=True)
+                row_ax.prop(ctrl, "bh_mirror_x", text="X", toggle=True)
+                row_ax.prop(ctrl, "bh_mirror_y", text="Y", toggle=True)
+                row_ax.prop(ctrl, "bh_mirror_z", text="Z", toggle=True)
+                box.prop(ctrl, "bh_mirror_pivot", text="镜像中心")
+
+            box.separator()
+            box.prop(ctrl, "bh_inst_var_look", text="外观各不同")
+            box.prop(ctrl, "bh_inst_var_particles", text="粒子各不同")
+
+            row_act = box.row(align=True)
+            row_act.operator("blackhole.realize_array_mirror", text="实化")
+            row_act.operator("blackhole.remove_array_mirror",
+                             text="移除阵列" if is_arr else "移除镜像", icon="TRASH")
 
         if obj:
             outline = is_outline_v073(obj)
-            if outline:
+            is_merge = GRP.is_merge_group(obj)
+            if is_merge:
+                mbox = layout.box()
+                mbox.label(text="当前：黑洞融合组（融球）", icon="META_BALL")
+                mbox.prop(obj, "bh_merge_enabled", text="融合")
+                r_ma = mbox.row()
+                r_ma.enabled = bool(obj.bh_merge_enabled)
+                r_ma.prop(obj, "bh_merge_amount", text="融合程度", slider=True)
+                mbox.operator("blackhole.split_merge_group", text="拆分融合组", icon="UNLINKED")
+            elif outline:
                 layout.label(text="当前：轮廓模式（任意物体）", icon="OUTLINER_OB_MESH")
 
             if is_v075(obj) or outline:
@@ -892,7 +1264,8 @@ class BLACKHOLE_PT_panel(bpy.types.Panel):
                 layout.prop(obj, f'["{RING_THICKNESS}"]', text="光环厚度", slider=True)
 
             if is_v077(obj) or outline:
-                layout.prop(obj, "bh_illuminate_ui", text="照亮周围")
+                if not is_merge:
+                    layout.prop(obj, "bh_illuminate_ui", text="照亮周围")
                 layout.prop(obj, "bh_viewport_preview", text="视口预览")
             else:
                 layout.prop(obj, f'["{LIGHT}"]', text="照亮周围")
@@ -1086,6 +1459,41 @@ _OBJECT_PROPS = (
         name="反相", default=False, update=_on_param_update)),
     ("bh_surface_image", lambda: PointerProperty(
         name="贴图", type=bpy.types.Image, update=_on_param_update)),
+    # 0.7.9 Merge group properties
+    ("bh_merge_enabled", lambda: BoolProperty(
+        name="融合", description="开启后成员黑洞按距离平滑融合成一体；关闭后恢复为各自独立球体",
+        default=True, update=_on_merge_update)),
+    ("bh_merge_amount", lambda: FloatProperty(
+        name="融合程度", description="控制黑洞开始产生融球粘连的距离与连接颈部的粗细",
+        min=0.0, max=1.0, default=0.45, subtype="FACTOR", update=_on_merge_update)),
+    # 0.7.9 Array / Mirror controller properties
+    ("bh_array_mode", lambda: EnumProperty(
+        name="方式", items=P.ARRAY_MODES, default="LINEAR", update=_on_array_mirror_update)),
+    ("bh_array_axis", lambda: EnumProperty(
+        name="轴向", items=P.AXIS_ITEMS, default="X", update=_on_array_mirror_update)),
+    ("bh_array_count", lambda: IntProperty(
+        name="数量", min=2, max=32, soft_max=16, default=4, update=_on_array_mirror_update)),
+    ("bh_array_spacing", lambda: FloatProperty(
+        name="间距", description="相邻副本间距（相对黑洞直径的倍率）",
+        min=0.2, soft_max=4.0, max=12.0, default=1.5, update=_on_array_mirror_update)),
+    ("bh_array_radius", lambda: FloatProperty(
+        name="半径", unit="LENGTH", min=0.1, soft_max=10.0, default=2.6, update=_on_array_mirror_update)),
+    ("bh_array_angle", lambda: FloatProperty(
+        name="角度", min=10.0, max=360.0, default=360.0, update=_on_array_mirror_update)),
+    ("bh_mirror_x", lambda: BoolProperty(
+        name="镜像 X", default=True, update=_on_array_mirror_update)),
+    ("bh_mirror_y", lambda: BoolProperty(
+        name="镜像 Y", default=False, update=_on_array_mirror_update)),
+    ("bh_mirror_z", lambda: BoolProperty(
+        name="镜像 Z", default=False, update=_on_array_mirror_update)),
+    ("bh_mirror_pivot", lambda: EnumProperty(
+        name="镜像中心", items=P.MIRROR_PIVOTS, default="ORIGIN", update=_on_array_mirror_update)),
+    ("bh_inst_var_look", lambda: BoolProperty(
+        name="外观各不同", description="每个阵列/镜像副本独立随机化光环、细弧与配色细节（经 Cycles 实例随机驱动）",
+        default=False, update=_on_array_mirror_update)),
+    ("bh_inst_var_particles", lambda: BoolProperty(
+        name="粒子各不同", description="每个阵列/镜像副本拥有各自独立的微尘、碎石与逸散粒子排布",
+        default=False, update=_on_array_mirror_update)),
 )
 
 _CLASSES = (
@@ -1096,6 +1504,12 @@ _CLASSES = (
     BLACKHOLE_OT_reroll_variation,
     BLACKHOLE_OT_organize_collections,
     BLACKHOLE_OT_freeze_particles,
+    BLACKHOLE_OT_merge_selected,
+    BLACKHOLE_OT_split_merge_group,
+    BLACKHOLE_OT_create_array,
+    BLACKHOLE_OT_create_mirror,
+    BLACKHOLE_OT_realize_array_mirror,
+    BLACKHOLE_OT_remove_array_mirror,
     BLACKHOLE_PT_panel,
     BLACKHOLE_PT_style_panel,
 )
@@ -1106,7 +1520,7 @@ def _on_depsgraph_update(scene, depsgraph):
     """Cheap selective sync:
     - MATERIAL update -> restore default rock if a picked 碎石材质 was deleted.
     - SCENE update -> keep CAMERA-mode FX pointed at scene.camera (zero cost on normal frames!).
-    - OBJECT / COLLECTION update -> reconcile renamed/duplicated (Shift+D) collections & empty cleanup."""
+    - OBJECT / COLLECTION update -> reconcile renamed/duplicated collections, live merge groups & array/mirror offsets."""
     global _RECONCILING_COLS
     mat_upd = depsgraph.id_type_updated("MATERIAL")
     sc_upd = depsgraph.id_type_updated("SCENE")
@@ -1117,6 +1531,7 @@ def _on_depsgraph_update(scene, depsgraph):
         _RECONCILING_COLS = True
         try:
             COL.reconcile_collections(scene, rebuild_helpers_fn=_attach_sphere_helpers)
+            GRP.reconcile_live_groups(scene, sync_black_hole, sync_outline_object)
         finally:
             _RECONCILING_COLS = False
     if mat_upd or sc_upd:

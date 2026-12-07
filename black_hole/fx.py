@@ -1,4 +1,4 @@
-"""Optional static/animated FX child objects for 黑洞能源 0.7.8:
+"""Optional static/animated FX child objects for 黑洞能源 0.7.9:
 体积雾, 闪光微尘, 碎石, 逸散粒子 — with 视口预览 (Is Viewport),
 分布方式 (环绕一圈 3D / 面向相机), and organic randomness + 随机种子."""
 import math
@@ -54,7 +54,7 @@ def _vec_close(a, b, eps=1e-5):
 # ---------------------------------------------------------------------------
 
 def shared_haze_material():
-    label = "黑洞 · 体积雾 0.7.8"
+    label = "黑洞 · 体积雾 0.7.9"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "haze":
         return original
@@ -568,7 +568,7 @@ def _build_spiral_points(tree, count, angle_sock, r_min, r_max, power_r, swirl_t
 # ---------------------------------------------------------------------------
 
 def shared_sparkles_material():
-    label = "黑洞 · 闪光微尘材质 0.7.8"
+    label = "黑洞 · 闪光微尘材质 0.7.9"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "sparkles":
         return original
@@ -601,7 +601,7 @@ def shared_sparkles_material():
 
 def shared_sparkles_gn(animated=False, layout_mode="AROUND"):
     ltag = "相机" if layout_mode == "CAMERA" else "环绕"
-    label = f"黑洞 · 闪光微尘 · {'动画' if animated else '静态'}·{ltag} 0.7.8"
+    label = f"黑洞 · 闪光微尘 · {'动画' if animated else '静态'}·{ltag} 0.7.9"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -678,7 +678,7 @@ def create_sparkles(context, sphere, collection=None):
 # ---------------------------------------------------------------------------
 
 def default_rock_material():
-    label = "黑洞 · 默认碎石 0.7.8"
+    label = "黑洞 · 默认碎石 0.7.9"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "default_rock":
         return original
@@ -746,7 +746,7 @@ def _rock_chunk_proto(tree):
 
 def shared_debris_gn(animated=False, layout_mode="AROUND"):
     ltag = "相机" if layout_mode == "CAMERA" else "环绕"
-    label = f"黑洞 · 碎石 · {'动画' if animated else '静态'}·{ltag} 0.7.8"
+    label = f"黑洞 · 碎石 · {'动画' if animated else '静态'}·{ltag} 0.7.9"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -933,12 +933,13 @@ def _swap_gn_group(child, target_ng, sphere):
     return changed
 
 
-def sync_debris_material(sphere):
+def sync_debris_material(sphere, children_override=None):
     picked = getattr(sphere, "bh_debris_material", None)
     if picked is not None and picked.name not in bpy.data.materials:
         picked = None
     mat = picked if picked is not None else default_rock_material()
-    for child in sphere.children:
+    targets = children_override if children_override is not None else sphere.children
+    for child in targets:
         if child.get(P.ROLE) == "debris":
             for mod in child.modifiers:
                 if mod.type == "NODES":
@@ -1013,7 +1014,7 @@ def _set_fx_enabled(child, enabled, hide_viewport_override=None):
     return changed
 
 
-def sync_fx_children(sphere, force_full=False, scene=None):
+def sync_fx_children(sphere, force_full=False, scene=None, children_override=None, seed_offset=0):
     """Sync visibility, colours, static/animated + layout GN swap, 视口预览, 随机种子, and camera."""
     gc = (*effective_glow_color(sphere), 1.0)
     mc = (*effective_main_color(sphere), 1.0)
@@ -1029,14 +1030,15 @@ def sync_fx_children(sphere, force_full=False, scene=None):
     p_layout = getattr(sphere, "bh_particle_layout", P.DEFAULT_PARTICLE_LAYOUT)
     var_seed = int(getattr(sphere, "bh_variation", 0))
     p_seed_user = int(getattr(sphere, "bh_particle_seed", P.DEFAULT_PARTICLE_SEED))
-    p_seed = (var_seed + p_seed_user) & 0x7FFFFFFF
+    p_seed = (var_seed + p_seed_user + int(seed_offset)) & 0x7FFFFFFF
     var_c = P.variation_params(var_seed)["var_c"]
     vp_preview = (not force_full) and bool(getattr(sphere, "bh_viewport_preview", False))
     vp_val = 1.0 if vp_preview else 0.0
     sc = scene or getattr(bpy.context, "scene", None)
     cam = sc.camera if sc else None
 
-    for child in sphere.children:
+    targets = children_override if children_override is not None else sphere.children
+    for child in targets:
         role = child.get(P.ROLE)
         if role == "haze":
             dirty = _set_fx_enabled(child, haze_on, hide_viewport_override=(not haze_on) or vp_preview)
@@ -1099,7 +1101,7 @@ def sync_fx_children(sphere, force_full=False, scene=None):
                 child.update_tag()
 
     if debris_on:
-        sync_debris_material(sphere)
+        sync_debris_material(sphere, children_override=children_override)
 
 
 # ---------------------------------------------------------------------------
@@ -1107,7 +1109,7 @@ def sync_fx_children(sphere, force_full=False, scene=None):
 # ---------------------------------------------------------------------------
 
 def shared_escape_hole_material():
-    label = "黑洞 · 逸散黑洞粒子材质 0.7.8"
+    label = "黑洞 · 逸散黑洞粒子材质 0.7.9"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "escape_hole":
         return original
@@ -1177,7 +1179,7 @@ def shared_escape_hole_material():
 
 
 def shared_escape_dot_material():
-    label = "黑洞 · 逸散发光粒子材质 0.7.8"
+    label = "黑洞 · 逸散发光粒子材质 0.7.9"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "escape_dot":
         return original
@@ -1319,7 +1321,7 @@ def _build_escape_cloud(tree, count_sock, r_min, r_max, power_r, seed_base,
 
 def shared_escape_gn(animated=False, layout_mode="AROUND"):
     ltag = "相机" if layout_mode == "CAMERA" else "环绕"
-    label = f"黑洞 · 逸散粒子 · {'动画' if animated else '静态'}·{ltag} 0.7.8"
+    label = f"黑洞 · 逸散粒子 · {'动画' if animated else '静态'}·{ltag} 0.7.9"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -1473,13 +1475,13 @@ def create_escape_particles(context, sphere, collection=None):
 
 
 # ---------------------------------------------------------------------------
-# 5. Outline-Mode Live Minkowski-SDF Halo Shell & Shape-Shaped Haze (0.7.8)
+# 5. Outline-Mode Live Minkowski-SDF Halo Shell & Shape-Shaped Haze (0.7.9)
 # ---------------------------------------------------------------------------
 
 def shared_outline_halo_gn():
     """Live low-poly smooth Minkowski-SDF offset shell (~600-900 verts) around any mesh/text/curve.
     Never self-intersects on concave (Torus), sharp (Cube), or thin (3D Text) shapes."""
-    label = "黑洞 · 轮廓光环壳 · 几何 0.7.8"
+    label = "黑洞 · 轮廓光环壳 · 几何 0.7.9"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -1669,8 +1671,10 @@ def sync_outline_halo(target_obj, gravity_on=False):
         "LAYERED": 0.72,
     }
     offset_val = char_r * reach_map.get(style_id, 0.44) * (thick ** 0.55)
+    vox_amt = 36.0 if target_obj.get(P.MERGE_GROUP_TAG) else 26.0
     dirty |= _set_gn_object(halo, "目标物体", target_obj)
     dirty |= _sync_gn_float(halo, "外扩距离", round(offset_val, 4))
+    dirty |= _sync_gn_float(halo, "体素精度", vox_amt)
 
     # Sync object attributes read by build_outline_halo_shader
     attr_pairs = [

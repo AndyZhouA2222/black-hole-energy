@@ -1,4 +1,4 @@
-"""Collection organization for 黑洞能源 0.7.8 (Addition F).
+"""Collection organization for 黑洞能源 0.7.9 (Addition F + Merge / Array / Mirror groups).
 - Top collection: '黑洞' under scene.collection (created on demand, deleted when empty).
 - Each spherical black hole gets its own child collection (e.g. '黑洞 · 01') holding
   the sphere + all helper children (lens, light, haze, sparkles, debris, escape).
@@ -32,23 +32,29 @@ def get_or_create_root_collection(scene):
     return col
 
 
-def next_hole_name(scene):
-    """Find next clean numbered name '黑洞 · 01', '黑洞 · 02', ... avoiding collisions."""
+def next_named_group_name(scene, prefix):
+    """Find next clean numbered name '<prefix> · 01', '<prefix> · 02', ... avoiding collisions."""
     used = set()
+    pat = re.compile(rf"^{re.escape(prefix)} · (\d+)$")
     root = find_root_collection(scene)
     if root:
         for ch in root.children:
-            m = re.match(r"^黑洞 · (\d+)$", ch.name)
+            m = pat.match(ch.name)
             if m:
                 used.add(int(m.group(1)))
     for obj in bpy.data.objects:
-        m = re.match(r"^黑洞 · (\d+)$", obj.name)
+        m = pat.match(obj.name)
         if m:
             used.add(int(m.group(1)))
     idx = 1
     while idx in used:
         idx += 1
-    return f"黑洞 · {idx:02d}"
+    return f"{prefix} · {idx:02d}"
+
+
+def next_hole_name(scene):
+    """Find next clean numbered name '黑洞 · 01', '黑洞 · 02', ... avoiding collisions."""
+    return next_named_group_name(scene, "黑洞")
 
 
 def create_child_collection(scene, name, owner_name):
@@ -59,12 +65,17 @@ def create_child_collection(scene, name, owner_name):
     return col
 
 
+def _is_internal_inst_col(col):
+    return bool(col and col.name.startswith(".bh_core_inst_"))
+
+
 def link_exclusively(obj, target_col):
-    """Link obj into target_col and unlink it from all other collections."""
+    """Link obj into target_col and unlink it from all other scene-visible collections
+    (preserving internal .bh_core_inst_* helper collections used for 粒子各不同)."""
     if obj.name not in target_col.objects:
         target_col.objects.link(obj)
     for col in list(obj.users_collection):
-        if col != target_col:
+        if col != target_col and not _is_internal_inst_col(col):
             col.objects.unlink(obj)
 
 
@@ -161,16 +172,21 @@ def reconcile_collections(scene, rebuild_helpers_fn=None):
             h[P.COLLECTION_NAME_TAG] = col.name
         if col.get(P.COLLECTION_OWNER_TAG) != h.name:
             col[P.COLLECTION_OWNER_TAG] = h.name
-        # Keep sphere and all its helper children in its collection
-        if h.name not in col.objects or len(h.users_collection) != 1:
+        # Keep sphere and all its helper children in its collection (ignoring internal .bh_core_inst_* collections)
+        vis_cols_h = [c for c in h.users_collection if not _is_internal_inst_col(c)]
+        if h.name not in col.objects or len(vis_cols_h) != 1:
             link_exclusively(h, col)
         for ch in h.children:
-            if ch.name not in col.objects or len(ch.users_collection) != 1:
+            vis_cols_c = [c for c in ch.users_collection if not _is_internal_inst_col(c)]
+            if ch.name not in col.objects or len(vis_cols_c) != 1:
                 link_exclusively(ch, col)
 
     # Sync outline-mode helper collections (NEVER move the user's outline object itself!)
+    # Merge groups keep BOTH themselves and their halo shell inside their own child collection.
     out_claimed = {}
     for o in outlines:
+        if o.get(P.MERGE_GROUP_TAG):
+            continue
         cname = o.get(P.COLLECTION_NAME_TAG, "")
         if cname:
             out_claimed.setdefault(cname, []).append(o)
@@ -187,6 +203,8 @@ def reconcile_collections(scene, rebuild_helpers_fn=None):
                 else:
                     dup[P.COLLECTION_NAME_TAG] = ""
     for o in outlines:
+        if o.get(P.MERGE_GROUP_TAG):
+            continue
         helpers = [c for c in o.children if c.get(P.ROLE)]
         if not helpers:
             continue

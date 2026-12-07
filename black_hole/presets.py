@@ -1,4 +1,4 @@
-"""Constants, enums, deterministic variation hash, and presets for 黑洞能源 0.7.8."""
+"""Constants, enums, deterministic variation hash, and presets for 黑洞能源 0.7.9."""
 import colorsys
 import math
 
@@ -25,23 +25,47 @@ IOR = 1.6
 BASE_WATTS = 320.0
 
 TAG = "black_hole_010"
-ROLE = "bh_role_078"
-VERSION_TAG = "bh_v078"
-OUTLINE_TAG = "bh_outline_078"
+ROLE = "bh_role_079"
+VERSION_TAG = "bh_v079"
+OUTLINE_TAG = "bh_outline_079"
 OUTLINE_SIZE_ATTR = "bh_outline_size"
 OUTLINE_CENTER_ATTR = "bh_outline_ctr"
-OUTLINE_ORIG_MATS_TAG = "bh_orig_mats_078"
-OUTLINE_ORIG_VIS_TAG = "bh_orig_vis_078"
+OUTLINE_ORIG_MATS_TAG = "bh_orig_mats_079"
+OUTLINE_ORIG_VIS_TAG = "bh_orig_vis_079"
 COLLECTION_ROOT_NAME = "黑洞"
-COLLECTION_ROOT_TAG = "bh_root_col_078"
-COLLECTION_OWNER_TAG = "bh_col_owner_078"
-COLLECTION_NAME_TAG = "bh_col_name_078"
-MATERIAL_TAG = "black_hole_optics_078"
-MATERIAL_STYLE_TAG = "bh_style_078"
-MATERIAL_KEY_TAG = "bh_mat_key_078"
-ANGLE_AUTO_VAL_TAG = "bh_angle_auto_078"
+COLLECTION_ROOT_TAG = "bh_root_col_079"
+COLLECTION_OWNER_TAG = "bh_col_owner_079"
+COLLECTION_NAME_TAG = "bh_col_name_079"
+MATERIAL_TAG = "black_hole_optics_079"
+MATERIAL_STYLE_TAG = "bh_style_079"
+MATERIAL_KEY_TAG = "bh_mat_key_079"
+ANGLE_AUTO_VAL_TAG = "bh_angle_auto_079"
 RAINBOW_RIM_ATTR = "bh_rainbow_rim"
 DEFAULT_RAINBOW_RIM = 1.0
+
+# 0.7.9 Merge groups & Array / Mirror instancing tags
+INSTANCE_VAR_ATTR = "bh_inst_var"
+MERGE_GROUP_TAG = "bh_merge_group_079"
+MERGE_MEMBERS_TAG = "bh_merge_members_079"
+ARRAY_CTRL_TAG = "bh_array_ctrl_079"
+MIRROR_CTRL_TAG = "bh_mirror_ctrl_079"
+ARRAY_SOURCE_TAG = "bh_array_src_079"
+ARRAY_COPY_TAG = "bh_array_copy_079"
+ARRAY_CORE_COL_TAG = "bh_core_col_079"
+
+ARRAY_MODES = [
+    ("LINEAR", "直线", "沿指定轴向等距排列黑洞副本"),
+    ("RING", "环形", "绕圆环均匀排列黑洞副本"),
+]
+AXIS_ITEMS = [
+    ("X", "X 轴", "沿 X 轴方向排列"),
+    ("Y", "Y 轴", "沿 Y 轴方向排列"),
+    ("Z", "Z 轴", "沿 Z 轴方向排列"),
+]
+MIRROR_PIVOTS = [
+    ("ORIGIN", "世界原点", "以世界原点 (0, 0, 0) 为对称中心镜像"),
+    ("CURSOR", "3D 游标", "以当前 3D 游标位置为对称中心镜像"),
+]
 
 # Variation shader attributes (3-float signed Vectors computed deterministically from bh_variation seed, zero shader rebuild!)
 VAR_A_ATTR = "bh_var_a"  # (hue_shift_spec, sat_scale_spec, arc_hue_phase)
