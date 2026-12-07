@@ -8,8 +8,11 @@ _ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 _REF_BLEND = _ASSETS_DIR / "bh_refs_082.blend"
 _A_STARS_FILE = _ASSETS_DIR / "a_stars_nebula.png"
 _A_STARS_IMG_NAME = "BH_A_Stars_Nebula_082"
+MATERIAL_REVISION = "088"
+_HALO_NEBULA_LABELS = {"A星云贴图", "A星云贴图接缝"}
+_HALO_HDR_LABEL = "外沿星云HDR"
 _NEBULA_TEX_LABELS = {
-    "A星云贴图",
+    *_HALO_NEBULA_LABELS,
     "暗核A星云",
     "暗核A星云邻域P",
     "暗核A星云邻域M",
@@ -26,8 +29,14 @@ def resolve_nebula_image(nebula_image=None):
     return load_a_stars_image()
 
 
+def _halo_nebula_settings(img):
+    extension = "REPEAT" if img.name == _A_STARS_IMG_NAME else "EXTEND"
+    hdr = img.is_float or img.file_format in {"OPEN_EXR", "OPEN_EXR_MULTILAYER", "HDR"}
+    return extension, float(hdr)
+
+
 def _set_nebula_image_in_tree(tree, img):
-    """Swap the image datablock on existing nebula Image Texture node(s) without rebuilding the tree."""
+    """Update existing nebula image nodes and halo exposure without rebuilding the tree."""
     changed = False
     if tree is None:
         return False
@@ -35,6 +44,16 @@ def _set_nebula_image_in_tree(tree, img):
         if n.type == "TEX_IMAGE" and n.label in _NEBULA_TEX_LABELS:
             if n.image != img:
                 n.image = img
+                changed = True
+            if n.label in _HALO_NEBULA_LABELS:
+                extension, _ = _halo_nebula_settings(img)
+                if n.extension != extension:
+                    n.extension = extension
+                    changed = True
+        elif n.type == "VALUE" and n.label == _HALO_HDR_LABEL:
+            _, hdr = _halo_nebula_settings(img)
+            if n.outputs[0].default_value != hdr:
+                n.outputs[0].default_value = hdr
                 changed = True
         elif n.type == "GROUP" and n.node_tree is not None:
             if _set_nebula_image_in_tree(n.node_tree, img):
@@ -138,6 +157,36 @@ def _nebula_axis(g, coord, offset_key):
     scale_delta = m("SUBTRACT", m("MAXIMUM", g.attribute(P.NEBULA_SCALE), 0.25), 1.0)
     offset = m("MULTIPLY", m("SUBTRACT", coord, 0.5), scale_delta)
     return m("ADD", coord, m("ADD", offset, g.attribute(offset_key)))
+
+
+def _halo_nebula_sample(g, img, theta, u_lin, u_lap, v_coord):
+    """Cross-fade two angular charts only where atan2 wraps from +pi to -pi."""
+    m, v = g.scalar, g.vector
+    extension, hdr = _halo_nebula_settings(img)
+
+    def sample(u, label):
+        u_coord = _mirror_wrap01(g, _nebula_axis(g, u, P.NEBULA_U))
+        uv = g.node("ShaderNodeCombineXYZ", "A外沿极坐标UV", [("X", u_coord), ("Y", v_coord)]).outputs[0]
+        return g.node("ShaderNodeTexImage", label, [("Vector", uv)], image=img,
+                      extension=extension, interpolation="Linear").outputs["Color"]
+
+    other_u = m("SUBTRACT", u_lin, m("MULTIPLY", m("SIGN", theta), u_lap))
+    # At the join the samples exchange places at equal weight. Outside the blend
+    # the first sample is identical to the existing mapping, even with seeded stretch.
+    blend = m("MULTIPLY", 0.5, g.smoothstep01(m("ABSOLUTE", theta), math.pi - 0.20, math.pi))
+    color = g.mix_vec(blend, sample(u_lin, "A星云贴图"), sample(other_u, "A星云贴图接缝"))
+
+    hdr_node = g.node("ShaderNodeValue", _HALO_HDR_LABEL)
+    hdr_node.outputs[0].default_value = hdr
+    # Fit the brightest channel under the halo's existing shoulder. One RGB gain
+    # keeps source hue, while the log curve separates highlights at HDR levels.
+    rgb = g.node("ShaderNodeSeparateXYZ", "外沿线性RGB", [(0, color)]).outputs
+    peak = m("MAXIMUM", 0.0, m("MAXIMUM", rgb[0], m("MAXIMUM", rgb[1], rgb[2])))
+    log_peak = m("LOGARITHM", m("ADD", 1.0, m("MULTIPLY", peak, 8.0)), 2.0)
+    shoulder = m("MULTIPLY", 0.58, m("DIVIDE", log_peak, m("ADD", 6.0, log_peak)))
+    hdr_gain = m("DIVIDE", shoulder, peak)
+    gain = m("ADD", 1.0, m("MULTIPLY", hdr_node.outputs[0], m("SUBTRACT", hdr_gain, 1.0)))
+    return v("SCALE", color, gain)
 
 
 def _star_points_shader(g, x, y, seed, mask):
@@ -714,8 +763,8 @@ def _eval_rainbow_fringe(g, d_rad, u_ang, strength, width=1.0, label="彩虹描�
 def filament_and_starfield_emission(g, style_id, ctx, root, reach,
                                     is_outline=False, filament_on=True, starfield_on=False,
                                     nebula_image=None):
-    """0.8.3 unified J+A outer filament band, J faint cool inner arc, per-seed varied swappable nebula fringe
-    (mirror-wrapped & HDR-clamped, ONE image lookup per pixel), and chroma-preserving daylight backing.
+    """J+A outer filament band, J faint cool inner arc, per-seed varied swappable nebula fringe
+    and chroma-preserving daylight backing.
     Returns (em_add, alpha_absorb, tint_col)."""
     m, v = g.scalar, g.vector
     b = ctx["b"]
@@ -786,14 +835,11 @@ def filament_and_starfield_emission(g, style_id, ctx, root, reach,
     r_fringe = m("DIVIDE", m("SUBTRACT", b, fringe_start), m("MULTIPLY", eff_reach, flare))
 
     # -----------------------------------------------------------------------
-    # SINGLE texture lookup of the active nebula image (default a_stars_nebula.png, or user 星云图)!
-    # Per-seed variation from bh_var_* (ZERO tree rebuild):
+    # Per-seed variation in the active nebula image comes from bh_var_*:
     #   - full-panorama U offset (extra_phase in [0, 1))
     #   - random V band (p1, p4) picking a different row (nebula / galaxy / deep-blue starfield)
     #   - random horizontal & vertical mirror flip (p2, p3)
     #   - random angular stretch (p4 in [0.48, 1.00])
-    #   - mirror-wrapped U & V -> 100% seamless even for non-seamless user images!
-    #   - Reinhard HDR soft-knee compression -> bright EXR/HDR never blows out!
     # -----------------------------------------------------------------------
     if use_a_tex:
         a_img = resolve_nebula_image(nebula_image)
@@ -809,9 +855,6 @@ def filament_and_starfield_emission(g, style_id, ctx, root, reach,
         u_lin = m("ADD",
                   m("MULTIPLY", m("MULTIPLY", m("DIVIDE", inflow_ang, math.tau), u_stretch), flip_u),
                   m("ADD", m("ADD", ctx["extra_phase"], 0.25), swirl_u))
-        # Mirror-wrap U -> zero seam for ANY user image (seamless or non-seamless!)
-        u_outer = _mirror_wrap01(g, _nebula_axis(g, u_lin, P.NEBULA_U), "星云U镜像")
-
         # Random V band across the panorama + random vertical mirror flip (p3 > 0)
         v_start = m("ADD", 0.04, m("MULTIPLY", p1_01, 0.42))
         v_span = m("ADD", 0.44, m("MULTIPLY", p4_01, 0.16))
@@ -823,9 +866,7 @@ def filament_and_starfield_emission(g, style_id, ctx, root, reach,
         v_period = m("MULTIPLY", m("FRACT", m("MULTIPLY", _nebula_axis(g, v_outer, P.NEBULA_V), 0.5)), 2.0)
         v_outer = m("MINIMUM", v_period, m("SUBTRACT", 2.0, v_period))
 
-        uv_sample = g.node("ShaderNodeCombineXYZ", "A外沿极坐标UV", [("X", u_outer), ("Y", v_outer)]).outputs["Vector"]
-        tex_raw = g.node("ShaderNodeTexImage", "A星云贴图", [("Vector", uv_sample)],
-                         image=a_img, extension="REPEAT", interpolation="Linear").outputs["Color"]
+        tex_raw = _halo_nebula_sample(g, a_img, theta, u_lin, m("MULTIPLY", u_stretch, flip_u), v_outer)
 
         # HDR/EXR chroma-preserving soft-knee compression -> [0, ~0.45]
         tex_a, tex_luma, tex_is_hdr, _ = _hdr_compress_color(g, tex_raw, "外沿HDR压限")
@@ -1038,7 +1079,7 @@ def filament_and_starfield_emission(g, style_id, ctx, root, reach,
 
     # -----------------------------------------------------------------------
     # 2. Fake Starfield outer rim dust fringe (星空, balanced 360°, gold-tinted on ACCRETION)
-    #    Reuses the exact same 1 texture lookup!
+    #    Reuses the sample used by the outer filament band.
     # -----------------------------------------------------------------------
     if starfield_on:
         star_str = ctx["starfield_strength"]
@@ -2583,7 +2624,7 @@ def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_
         "G1" if gravity_on else "G0",
         "L1" if eff_light else "L0",
         "R1" if eff_rb else "R0",
-        "IV085" if eff_iv else "IV0", "087", _crystal_image_key(crystal_images) if eff_cryst else "",
+        "IV085" if eff_iv else "IV0", MATERIAL_REVISION, _crystal_image_key(crystal_images) if eff_cryst else "",
     ])
     if eff_filament:
         key_str += "|FILAMENT084"
@@ -3386,7 +3427,7 @@ def shared_outline_material(style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs
         "A1" if eff_arcs else "A0",
         "C1" if eff_cryst else "C0",
         "SM1" if eff_sm else "SM0",
-        eff_surf, img_key, "087", _crystal_image_key(crystal_images) if eff_cryst else "",
+        eff_surf, img_key, MATERIAL_REVISION, _crystal_image_key(crystal_images) if eff_cryst else "",
     ])
     if eff_stars:
         key_str += f"|STARS084|NEB:{neb_img.name}"
@@ -3775,7 +3816,7 @@ def shared_outline_halo_material(style_id="SPLIT", scheme_mode="SPECTRAL",
         "OUTLINE_HALO", style_id, scheme_mode,
         ("AG" if eff_gap else "A1") if eff_arcs else "A0",
         "G1" if eff_grav else "G0",
-        "R1" if eff_rb else "R0", "087",
+        "R1" if eff_rb else "R0", MATERIAL_REVISION,
     ])
     if eff_fil:
         key_str += "|FILAMENT084"
