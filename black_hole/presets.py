@@ -1,4 +1,4 @@
-"""Constants, enums, and presets for 黑洞能源 0.7.2."""
+"""Constants, enums, and presets for 黑洞能源 0.7.3."""
 
 DEFAULT_DIAMETER = 1.6
 # Lengths below are in units of the dark-disc radius.
@@ -23,10 +23,19 @@ IOR = 1.6
 BASE_WATTS = 320.0
 
 TAG = "black_hole_010"
-ROLE = "bh_role_072"
-VERSION_TAG = "bh_v072"
-MATERIAL_TAG = "black_hole_optics_072"
-MATERIAL_STYLE_TAG = "bh_style_072"
+ROLE = "bh_role_073"
+VERSION_TAG = "bh_v073"
+OUTLINE_TAG = "bh_outline_073"
+OUTLINE_SIZE_ATTR = "bh_outline_size"
+OUTLINE_ORIG_MATS_TAG = "bh_orig_mats_073"
+OUTLINE_ORIG_VIS_TAG = "bh_orig_vis_073"
+COLLECTION_ROOT_NAME = "黑洞"
+COLLECTION_ROOT_TAG = "bh_root_col_073"
+COLLECTION_OWNER_TAG = "bh_col_owner_073"
+COLLECTION_NAME_TAG = "bh_col_name_073"
+MATERIAL_TAG = "black_hole_optics_073"
+MATERIAL_STYLE_TAG = "bh_style_073"
+MATERIAL_KEY_TAG = "bh_mat_key_073"
 
 # Custom IDProperties (read by UI sliders and Cycles ShaderNodeAttribute)
 BRIGHT = "bh_brightness"
@@ -86,6 +95,13 @@ DISTURBANCES = [
     ("SWIRL_RIPPLE", "旋涡+涟漪", "同时开启旋涡扭转与环状涟漪"),
 ]
 DISTURB_TO_INDEX = {"NONE": 0.0, "SWIRL": 1.0, "RIPPLE": 2.0, "SWIRL_RIPPLE": 3.0}
+
+PARTICLE_LAYOUTS = [
+    ("AROUND", "环绕一圈", "粒子与碎石在黑洞四周 3D 环绕分布，任意角度观看都饱满自然"),
+    ("CAMERA", "面向相机", "粒子与碎石围绕当前场景相机的轮廓平面分布，移动或切换相机时自动朝向镜头"),
+]
+DEFAULT_PARTICLE_LAYOUT = "AROUND"
+DEFAULT_PARTICLE_SEED = 0
 
 PRESETS = [
     ("ENERGY_DOME", "能源穹顶", "分色光环 + 叠色，经典能源穹顶外观"),
