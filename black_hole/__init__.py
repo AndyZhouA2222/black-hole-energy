@@ -2,14 +2,14 @@
 camera-aware disc clearance, smooth noise-free outline halo shells & FX, rainbow rim accent (彩边强度),
 per-seed nebula variation & swappable nebula image (星云图), balanced 360° halo & copper J accretion,
 analytic Newton-projected metaball merging (融合), array/mirror collection instancing (阵列/镜像),
-and collection management for 黑洞能源 0.8.4."""
+and collection management for 黑洞能源 0.8.6."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 8, 5),
+    "version": (0, 8, 6),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
-    "description": "高性能多预设黑洞、贴球分色细弧与全圆均衡光丝、铜金吸积光带、可换星云图、解析融球融合与任意物体轮廓光环",
+    "description": "多预设黑洞、贴球分色细弧、全圆光丝、融球融合、物体消散与任意物体轮廓光环",
     "category": "Add Mesh",
 }
 
@@ -18,13 +18,14 @@ import json
 import random
 import bmesh
 import bpy
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty, StringProperty
 
 from . import presets as P
 from . import shaders as S
 from . import fx as FX
 from . import collections as COL
 from . import groups as GRP
+from . import dissolve as DIS
 
 if "bpy" in locals():
     importlib.reload(P)
@@ -32,6 +33,7 @@ if "bpy" in locals():
     importlib.reload(FX)
     importlib.reload(COL)
     importlib.reload(GRP)
+    importlib.reload(DIS)
 
 # Re-export constants and Graph for compatibility with existing test scripts.
 DEFAULT_DIAMETER = P.DEFAULT_DIAMETER
@@ -56,11 +58,11 @@ _OUTLINE_ALLOWED_TYPES = {"MESH", "FONT", "CURVE", "SURFACE", "META"}
 
 
 def diameter(obj):
-    return abs(obj.scale.x) * 2
+    return abs(obj.scale.x) * 2 * P.RIM_RADIUS
 
 
 def set_diameter(obj, value):
-    obj.scale = (value * .5,) * 3
+    obj.scale = (value / (2 * P.RIM_RADIUS),) * 3
 
 
 def _get_gravity_ui(obj):
@@ -320,13 +322,16 @@ def sync_black_hole(obj, force_full=False):
 
     S.sync_light_colors(obj)
     FX.sync_fx_children(obj, force_full=force_full)
+    sc = getattr(bpy.context, "scene", None)
+    if sc:
+        for controller in DIS.controllers_for(obj, sc):
+            DIS.sync(controller, sc)
 
     # Keep any live Array / Mirror controllers sourcing this sphere synchronized immediately!
     global _SYNCING_GROUPS
     if not _SYNCING_GROUPS:
         _SYNCING_GROUPS = True
         try:
-            sc = getattr(bpy.context, "scene", None)
             if sc is not None:
                 for ob in list(sc.objects):
                     if GRP.is_array_or_mirror(ob) and GRP.get_source_sphere(ob, sc) == obj:
@@ -629,6 +634,7 @@ def _attach_sphere_helpers(scene, sphere, child_col):
                          ("debris", FX.create_debris), ("escape", FX.create_escape_particles)):
         if role not in roles:
             create(bpy.context, sphere, collection=child_col)
+    FX.ensure_solid_guide(sphere, child_col)
     COL.mark_helpers(child_col, sphere, sphere.children)
     sync_black_hole(sphere)
 
@@ -784,6 +790,8 @@ class BLACKHOLE_OT_delete_black_hole(bpy.types.Operator):
         for ctrl in list(scene.objects):
             if GRP.is_array_or_mirror(ctrl) and GRP.get_source_sphere(ctrl, scene) == obj:
                 GRP.remove_array_mirror(scene, ctrl, sync_black_hole)
+        for controller in DIS.controllers_for(obj, scene):
+            DIS.remove(DIS.cache_for(controller))
         if col and col.objects.get(obj.name) == obj:
             COL.remove_owned_objects(col, [child for child in obj.children if child.get(ROLE)] + [obj])
         else:
@@ -1257,6 +1265,94 @@ class BLACKHOLE_OT_remove_array_mirror(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _dissolve_source(context):
+    hole = sphere_for(context.active_object)
+    if context.mode != "OBJECT" or not is_v080(hole):
+        return None
+    meshes = [obj for obj in context.selected_objects if obj != hole and obj.type == "MESH"
+              and not (obj.get(TAG) or obj.get(ROLE))]
+    return meshes[0] if len(meshes) == 1 else None
+
+
+def _on_dissolve_update(obj, context):
+    if DIS.controller_for(obj):
+        DIS.sync(obj, context.scene)
+
+
+class BLACKHOLE_OT_bind_dissolve(bpy.types.Operator):
+    bl_idname = "blackhole.bind_dissolve"
+    bl_label = "消散到活动黑洞"
+    bl_description = "选中一个网格并使黑洞成为活动对象，让近侧表面碎成保留原材质的碎片"
+    bl_options = {"REGISTER", "UNDO"}
+
+    vertex_group: StringProperty(name="限定顶点组", description="留空时对整个物体生效")
+
+    @classmethod
+    def poll(cls, context):
+        return _dissolve_source(context) is not None
+
+    def invoke(self, context, event):
+        source = _dissolve_source(context)
+        if source and source.vertex_groups:
+            self.vertex_group = ""
+            return context.window_manager.invoke_props_dialog(self)
+        return self.execute(context)
+
+    def draw(self, context):
+        if (source := _dissolve_source(context)) is not None:
+            self.layout.prop_search(self, "vertex_group", source, "vertex_groups")
+
+    def execute(self, context):
+        source = _dissolve_source(context)
+        if not source:
+            return {"CANCELLED"}
+        if self.vertex_group and self.vertex_group not in source.vertex_groups:
+            self.report({"ERROR"}, "找不到指定的顶点组")
+            return {"CANCELLED"}
+        hole = sphere_for(context.active_object)
+        _reconcile_scene(context.scene)
+        try:
+            DIS.bind(context, source, hole, self.vertex_group)
+        except (ValueError, RuntimeError) as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class BLACKHOLE_OT_remove_dissolve(bpy.types.Operator):
+    bl_idname = "blackhole.remove_dissolve"
+    bl_label = "移除消散"
+    bl_description = "移除该消散控制器并恢复原物体"
+    bl_options = {"REGISTER", "UNDO"}
+
+    controller_name: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        controller = DIS.controller_for(context.scene.objects.get(self.controller_name)
+                                        or context.active_object)
+        cache = DIS.cache_for(controller)
+        if not cache:
+            return {"CANCELLED"}
+        hole = cache.get(DIS.TARGET)
+        active = context.active_object == controller
+        DIS.remove(cache)
+        if active and hole and context.view_layer.objects.get(hole.name) and not hole.hide_viewport:
+            hole.select_set(True)
+            context.view_layer.objects.active = hole
+        return {"FINISHED"}
+
+
+def _draw_dissolve(layout, controller):
+    box = layout.box()
+    cache = DIS.cache_for(controller)
+    source = cache.get(DIS.SOURCE) if cache else None
+    if source:
+        box.label(text=source.name, icon="MESH_DATA")
+    box.prop(controller, "bh_dissolve_progress", slider=True)
+    box.prop(controller, "bh_dissolve_size")
+    box.operator("blackhole.remove_dissolve", icon="X").controller_name = controller.name
+
+
 class BLACKHOLE_PT_panel(bpy.types.Panel):
     bl_label = "黑洞能源"
     bl_space_type = "VIEW_3D"
@@ -1269,8 +1365,15 @@ class BLACKHOLE_PT_panel(bpy.types.Panel):
         row_top.operator("mesh.add_black_hole", icon="MESH_UVSPHERE")
         obj = sphere_for(context.active_object)
         ctrl = ctrl_for(context.active_object)
+        dissolves = DIS.controllers_for(obj, context.scene)
+        active_dissolve = DIS.controller_for(context.active_object)
+        if active_dissolve:
+            _draw_dissolve(layout, active_dissolve)
         if obj and not is_outline_v073(obj):
             row_top.operator("blackhole.delete_black_hole", text="", icon="TRASH")
+            layout.operator("blackhole.bind_dissolve", icon="MOD_EXPLODE")
+            for controller in dissolves:
+                _draw_dissolve(layout, controller)
 
         row_out = layout.row(align=True)
         row_out.operator("blackhole.apply_outline", text="给选中物体加黑洞效果")
@@ -1462,7 +1565,7 @@ class BLACKHOLE_PT_style_panel(bpy.types.Panel):
         row_esc.enabled = bool(obj.bh_escape_particles)
         row_esc.prop(obj, "bh_escape_amount", text="数量", slider=True)
 
-        if obj.bh_escape_particles or obj.bh_debris or obj.bh_sparkles:
+        if obj.bh_escape_particles or obj.bh_debris or obj.bh_sparkles or DIS.controllers_for(obj, context.scene):
             pbox = layout.box()
             pbox.prop(obj, "bh_particle_layout", text="分布方式")
             pbox.prop(obj, "bh_particle_seed", text="随机种子")
@@ -1480,7 +1583,14 @@ class BLACKHOLE_PT_style_panel(bpy.types.Panel):
 
 _OBJECT_PROPS = (
     ("bh_diameter", lambda: FloatProperty(
-        name="直径", unit="LENGTH", min=.0001, soft_max=5, get=diameter, set=set_diameter)),
+        name="直径", description="暗核加主光环的可见直径", unit="LENGTH",
+        min=.0001, soft_max=5, get=diameter, set=set_diameter)),
+    ("bh_dissolve_progress", lambda: FloatProperty(
+        name="消散进度", description="从靠近黑洞的一侧向远侧推进",
+        min=0.0, max=1.0, update=_on_dissolve_update)),
+    ("bh_dissolve_size", lambda: FloatProperty(
+        name="碎片大小", description="脱落碎片的大小倍率", min=0.1, soft_max=2.0, max=3.0,
+        default=1.0, update=_on_dissolve_update)),
     ("bh_gravity_ui", lambda: FloatProperty(
         name="引力", description="使光环外的背景弯曲", min=0.0, max=1.0,
         get=_get_gravity_ui, set=_set_gravity_ui)),
@@ -1598,8 +1708,8 @@ _OBJECT_PROPS = (
     ("bh_array_count", lambda: IntProperty(
         name="数量", min=2, max=32, soft_max=16, default=4, update=_on_array_mirror_update)),
     ("bh_array_spacing", lambda: FloatProperty(
-        name="间距", description="相邻副本间距（相对黑洞直径的倍率）",
-        min=0.2, soft_max=4.0, max=12.0, default=1.5, update=_on_array_mirror_update)),
+        name="间距", description="相邻副本间距（相对可见直径的倍率）",
+        min=0.2, soft_max=4.0, max=13.0, default=1.5, update=_on_array_mirror_update)),
     ("bh_array_radius", lambda: FloatProperty(
         name="半径", unit="LENGTH", min=0.1, soft_max=10.0, default=2.6, update=_on_array_mirror_update)),
     ("bh_array_angle", lambda: FloatProperty(
@@ -1634,6 +1744,8 @@ _CLASSES = (
     BLACKHOLE_OT_create_mirror,
     BLACKHOLE_OT_realize_array_mirror,
     BLACKHOLE_OT_remove_array_mirror,
+    BLACKHOLE_OT_bind_dissolve,
+    BLACKHOLE_OT_remove_dissolve,
     BLACKHOLE_PT_panel,
     BLACKHOLE_PT_style_panel,
 )
@@ -1650,12 +1762,23 @@ def _reconcile_scene(scene, updates=()):
     try:
         COL.reconcile_collections(scene, rebuild_helpers_fn=_attach_sphere_helpers)
         owners = [obj for obj in scene.objects if is_v080(obj) or is_outline_v080(obj)]
+        for owner in owners:
+            if is_v080(owner):
+                col = COL.get_owned_collection(scene, owner)
+                if col:
+                    guide = FX.ensure_solid_guide(owner, col)
+                    COL.mark_helpers(col, owner, [guide])
+            elif GRP.is_merge_group(owner):
+                for helper in owner.children:
+                    if helper.get(ROLE) == "outline_halo" and helper.display_type != "WIRE":
+                        helper.display_type = "WIRE"
         preview_sources = [obj for obj in owners if obj.bh_viewport_preview and GRP.has_particles(obj)]
         limit = GRP.PREVIEW_PARTICLE_LIMIT
         skipped_fx = set(preview_sources[limit:])
         GRP.reconcile_live_groups(scene, sync_black_hole, sync_outline_object,
                                   repair_source_fn=_attach_sphere_helpers,
                                   preview_slots=max(limit - len(preview_sources), 0))
+        DIS.reconcile(scene)
         COL.cleanup_orphan_collections(scene)
         for obj in scene.objects:
             if not (is_v080(obj) or is_outline_v080(obj)):

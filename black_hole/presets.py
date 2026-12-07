@@ -8,6 +8,8 @@ BAND_WIDTH, WIDTH_VARIATION = .047, .020
 CREST = 1.12
 HALO = .065  # legacy diameter reference offset so VISIBLE matches 0.6.0
 VISIBLE = CREST + HALO
+# Object scale and optical coordinates retain their pre-0.8.6 units.
+RIM_RADIUS = CREST / VISIBLE
 CORE_SHELL = 2.18
 LENS, LENS_RADIAL, K, TAPER_START = 2.22, 1.72, .105, 1.34
 CARRIER = LENS + .004

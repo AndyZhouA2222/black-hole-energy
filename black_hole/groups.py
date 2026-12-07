@@ -33,6 +33,7 @@ def is_array_or_mirror(obj):
 SOURCE_ID = "bh_source_id"
 MEMBER_IDS = "bh_merge_member_ids"
 COPY_CORE = "copy_core"
+VISIBLE_SPACING = "bh_visible_spacing_086"
 PREVIEW_PARTICLE_LIMIT = 1
 
 
@@ -168,7 +169,7 @@ def build_merge_sdf_gn(group_name, member_objs, scale_source_obj=None, is_halo=F
     pos = tree.nodes.new("GeometryNodeInputPosition").outputs["Position"]
 
     # Radius factor: dark-disc + rim radius of a sphere black hole in world units = abs(scale.x) * (CREST / VISIBLE)
-    rad_fac = P.CREST / P.VISIBLE
+    rad_fac = P.RIM_RADIUS
     off_sock = _gn_m(tree, "MAXIMUM", gin.outputs["外扩距离"], 0.02) if is_halo else None
 
     src_r_sock = None
@@ -321,6 +322,9 @@ def _set_member_cores_hidden(members, hidden):
             for child in mob.children:
                 if child.get(P.ROLE) == COPY_CORE:
                     FX._set_fx_enabled(child, not hidden)
+                    for guide in child.children:
+                        if guide.get(P.ROLE) == FX.SOLID_GUIDE and guide.hide_viewport != hidden:
+                            guide.hide_viewport = hidden
             continue
         if not (mob.get(P.VERSION_TAG) and not mob.get(P.OUTLINE_TAG)):
             continue
@@ -329,6 +333,8 @@ def _set_member_cores_hidden(members, hidden):
         if mob.hide_render != hidden:
             mob.hide_render = hidden
         for ch in mob.children:
+            if ch.get(P.ROLE) == FX.SOLID_GUIDE and ch.hide_viewport != hidden:
+                ch.hide_viewport = hidden
             if ch.get(P.ROLE) == "lens":
                 hide_lens = hidden or float(mob.get(P.GRAVITY, P.DEFAULT_GRAVITY)) <= 0.0
                 if ch.hide_viewport != hide_lens:
@@ -337,7 +343,7 @@ def _set_member_cores_hidden(members, hidden):
 
 def _merge_member_stats(members, scale_src=None):
     """Return (avg_radius, mean_center) of member objects in world space."""
-    rad_fac = P.CREST / P.VISIBLE
+    rad_fac = P.RIM_RADIUS
     rs = []
     cs = []
     src_r = abs(scale_src.scale.x) * rad_fac if scale_src is not None else None
@@ -441,7 +447,8 @@ def create_merge_group(context, members, sync_outline_fn):
 
     # Attach 0.8.0 analytic outer halo shell (exact offset smooth-min SDF -> zero double-voxelization!)
     halo_ng = build_merge_sdf_gn(grp_name, members, scale_source_obj=scale_src, is_halo=True)
-    FX.create_outline_halo(context, grp_obj, collection=child_col, node_group_override=halo_ng)
+    halo = FX.create_outline_halo(context, grp_obj, collection=child_col, node_group_override=halo_ng)
+    halo.display_type = "WIRE"
 
     COL.mark_helpers(child_col, grp_obj, grp_obj.children)
     _remember_merge_members(grp_obj, child_col, members)
@@ -544,7 +551,7 @@ def _cleanup_core_only_collection(ctrl):
 def _compute_array_transforms(ctrl_obj, source_sphere):
     """Return list of (world_location, scale_tuple) for copies k = 1 .. N-1 (copy 0 is source_sphere)."""
     orig_loc = source_sphere.matrix_world.translation
-    diam = abs(source_sphere.scale.x) * 2.0
+    diam = abs(source_sphere.scale.x) * 2.0 * P.RIM_RADIUS
     mode = getattr(ctrl_obj, "bh_array_mode", "LINEAR")
     count = max(2, int(getattr(ctrl_obj, "bh_array_count", 4)))
     out = []
@@ -676,7 +683,8 @@ def _sync_copy(copy, source, col, materials, seed_offset, skip_preview_fx, scene
     if not seed_offset:
         for role in helpers.keys() & _PARTICLE_ROLES:
             FX.sync_shared_copy_particles(helpers[role], templates[role], source, scene, skip_preview_fx)
-    return [core, *helpers.values()]
+    guide = FX.ensure_solid_guide(core, col)
+    return [core, guide, *helpers.values()]
 
 
 def create_array_or_mirror(context, source_sphere, kind, sync_black_hole_fn):
@@ -703,6 +711,7 @@ def create_array_or_mirror(context, source_sphere, kind, sync_black_hole_fn):
     ctrl.bh_array_mode = "LINEAR"
     ctrl.bh_array_axis = "X"
     ctrl.bh_array_count = 4
+    ctrl[VISIBLE_SPACING] = True
     ctrl.bh_array_spacing = 1.5
     ctrl.bh_array_radius = 2.6
     ctrl.bh_array_angle = 360.0
@@ -728,6 +737,10 @@ def sync_array_mirror(ctrl, sync_black_hole_fn, scene=None, preview_particle_cop
         if ctrl.get(key) != value:
             ctrl[key] = value
     COL.bind_owner(col, ctrl)
+    if is_array_ctrl(ctrl) and not ctrl.get(VISIBLE_SPACING):
+        # Convert the saved multiplier once, keeping existing copies in place.
+        ctrl[VISIBLE_SPACING] = True
+        ctrl["bh_array_spacing"] = ctrl.bh_array_spacing / P.RIM_RADIUS
     if src.get(P.INSTANCE_VAR_ATTR, 0.0):
         # 0.8.4 enabled variation on the source and every controller together.
         src[P.INSTANCE_VAR_ATTR] = 0.0
@@ -773,7 +786,8 @@ def sync_array_mirror(ctrl, sync_black_hole_fn, scene=None, preview_particle_cop
 
 def _remove_copy(col, copy):
     cores = [obj for obj in copy.children if obj.get(P.ROLE) == COPY_CORE]
-    helpers = [obj for core in cores for obj in core.children if obj.get(P.ROLE) in _COPY_HELPER_ROLES]
+    helpers = [obj for core in cores for obj in core.children
+               if obj.get(P.ROLE) in _COPY_HELPER_ROLES or obj.get(P.ROLE) == FX.SOLID_GUIDE]
     helpers.extend(obj for obj in copy.children if obj.get(P.ROLE) in _PARTICLE_ROLES)
     COL.remove_owned_objects(col, [*helpers, *cores, copy])
 

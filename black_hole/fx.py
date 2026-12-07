@@ -7,6 +7,8 @@ import bpy
 from . import presets as P
 from . import shaders as S
 
+SOLID_GUIDE = "solid_guide"
+
 
 def _sphere_mesh(name, radius, u_seg=24, v_seg=12):
     bm = bmesh.new()
@@ -19,6 +21,31 @@ def _sphere_mesh(name, radius, u_seg=24, v_seg=12):
     bm.to_mesh(mesh)
     bm.free()
     return mesh
+
+
+def ensure_solid_guide(owner, collection):
+    """Give the optical carrier a solid rim-sized silhouette for layout."""
+    if owner.display_type != "WIRE":
+        owner.display_type = "WIRE"
+    guide = next((child for child in owner.children if child.get(P.ROLE) == SOLID_GUIDE), None)
+    if guide is None:
+        name = "黑洞 · 可见直径"
+        mesh = bpy.data.meshes.get(name)
+        if mesh is None or not mesh.get(SOLID_GUIDE):
+            mesh = _sphere_mesh(name, P.RIM_RADIUS, u_seg=48, v_seg=24)
+            mesh[SOLID_GUIDE] = True
+        guide = bpy.data.objects.new(name, mesh)
+        collection.objects.link(guide)
+        guide.parent = owner
+        guide[P.ROLE] = SOLID_GUIDE
+        guide.display_type = "SOLID"
+        guide.hide_select = True
+        guide.hide_render = True
+        guide.visible_camera = guide.visible_diffuse = guide.visible_glossy = False
+        guide.visible_transmission = guide.visible_volume_scatter = guide.visible_shadow = False
+    if guide.hide_viewport != owner.hide_viewport:
+        guide.hide_viewport = owner.hide_viewport
+    return guide
 
 
 def _dummy_mesh(name):
@@ -235,7 +262,7 @@ def _gn_vp_count(tree, full_count, vp_ratio, vp_sock):
     return _gn_math(tree, "MAXIMUM", _gn_math(tree, "ROUND", _gn_math(tree, "MULTIPLY", full_count, scale)), 1.0)
 
 
-def _gn_camera_basis(tree, cam_obj_sock, ortho):
+def _gn_camera_basis(tree, cam_obj_sock, ortho, origin=None, has_camera=None):
     """Build orthonormal (U=right, V=up, W=to-camera) vectors in object-local space using
     Object Info (RELATIVE) pointed at scene.camera. Fallback to (X, Z, -Y) if no camera."""
     oinfo = tree.nodes.new("GeometryNodeObjectInfo")
@@ -243,7 +270,10 @@ def _gn_camera_basis(tree, cam_obj_sock, ortho):
     tree.links.new(cam_obj_sock, oinfo.inputs["Object"])
     cam_loc = oinfo.outputs["Location"]
     cam_len = _gn_vec(tree, "LENGTH", cam_loc)
-    has_cam = _gn_math(tree, "GREATER_THAN", cam_len, 1e-4)
+    has_cam = has_camera if has_camera is not None else _gn_math(tree, "GREATER_THAN", cam_len, 1e-4)
+    if origin is not None:
+        cam_loc = _gn_vec(tree, "SUBTRACT", cam_loc, origin)
+        cam_len = _gn_vec(tree, "LENGTH", cam_loc)
 
     # W = toward camera (normalized); fallback (0, -1, 0)
     direction = tree.nodes.new("ShaderNodeVectorRotate")
@@ -287,7 +317,7 @@ def _gn_instance_radius(tree, scale, prototype_radius=1.0):
 
 
 def _gn_push_off_disc(tree, pos_vec, cam_info, r_clear_b, spread_b, idx_sock, user_seed_sock, seed_salt=4100,
-                      piece_radius=0.0):
+                      piece_radius=0.0, allow_occluded=True):
     """Push any piece in front of the black disc radially outward in perspective picture space
     so particles/rocks/glowing orbs NEVER clutter the dark core from the scene camera's view.
     Pieces behind the hole (depth_w <= -0.12 R) are left untouched (naturally occluded by the hole)."""
@@ -317,9 +347,11 @@ def _gn_push_off_disc(tree, pos_vec, cam_info, r_clear_b, spread_b, idx_sock, us
     near_scale.inputs["True"].default_value = 1.0
     margin = _gn_math(tree, "MULTIPLY", piece_radius, near_scale.outputs["Output"])
     r_clear_loc = _gn_math(tree, "ADD", float(r_clear_b) / P.VISIBLE, margin)
-    in_front = _gn_math(tree, "GREATER_THAN", _gn_math(tree, "ADD", depth_w, piece_radius), -0.12 / P.VISIBLE)
     inside_disc = _gn_math(tree, "LESS_THAN", r_pic, r_clear_loc)
-    need_push = _gn_math(tree, "MULTIPLY", in_front, inside_disc)
+    need_push = inside_disc
+    if allow_occluded:
+        in_front = _gn_math(tree, "GREATER_THAN", _gn_math(tree, "ADD", depth_w, piece_radius), -0.12 / P.VISIBLE)
+        need_push = _gn_math(tree, "MULTIPLY", in_front, inside_disc)
 
     # Deterministic fallback direction if a piece lands dead-center on the camera axis
     seed_f = user_seed_sock if user_seed_sock is not None else 0.0
