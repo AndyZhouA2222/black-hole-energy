@@ -1,12 +1,12 @@
-"""Camera-ray emission, single-pass Cycles deflection, arbitrary-mesh outline mode,
-and clean collection management for 黑洞能源 0.7.3."""
+"""Camera-ray emission, single-pass Cycles deflection, arbitrary-mesh outline mode
+with full preset styles, clean 视口预览 (fog/particle-only), and collection management for 黑洞能源 0.7.4."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 7, 3),
+    "version": (0, 7, 4),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
-    "description": "高性能多预设黑洞、视口预览、相机/环绕随机粒子碎石、任意物体轮廓黑洞效果与集合管理",
+    "description": "高性能多预设黑洞、保留核心外观的视口预览、相机/环绕随机粒子碎石、支持预设的任意物体轮廓黑洞效果与集合管理",
     "category": "Add Mesh",
 }
 
@@ -42,9 +42,6 @@ RING_ANGLE, RING_THICKNESS = P.RING_ANGLE, P.RING_THICKNESS
 Graph = S.Graph
 
 _APPLYING_PRESET = False
-_RENDERING_FINAL = False
-_RENDER_INIT_ACTIVE = False
-_SUPPRESS_FINAL_SWAP = False
 _RECONCILING_COLS = False
 
 _OUTLINE_ALLOWED_TYPES = {"MESH", "FONT", "CURVE", "SURFACE", "META"}
@@ -91,28 +88,31 @@ def _set_light_ui(obj, value):
         obj.update_tag()
 
 
-def is_outline_v073(obj):
+def is_outline_v074(obj):
     return bool(obj and obj.get(P.OUTLINE_TAG))
 
 
-def is_v073(obj):
+def is_v074(obj):
     return bool(obj and obj.get(VERSION_TAG) and not obj.get(P.OUTLINE_TAG))
 
 
 def sphere_for(obj):
-    if obj and (obj.get(ROLE) or obj.get("bh_role_072") or obj.get("bh_role_071") or obj.get("bh_role_070")
-                or obj.get("bh_role_060") or obj.get("bh_role_050") or obj.get("bh_role_040") or obj.get("bh_role_030")
+    if obj and (obj.get(ROLE) or obj.get("bh_role_073") or obj.get("bh_role_072") or obj.get("bh_role_071")
+                or obj.get("bh_role_070") or obj.get("bh_role_060") or obj.get("bh_role_050")
+                or obj.get("bh_role_040") or obj.get("bh_role_030")
                 or (obj.type == "LIGHT" and obj.get(TAG))):
         obj = obj.parent
-    if obj and is_outline_v073(obj):
+    if obj and is_outline_v074(obj):
         return obj
     return obj if obj and obj.type == "MESH" and obj.get(TAG) else None
 
 
 # Aliases for script compatibility
-is_v072 = is_v073
-is_v071 = is_v073
-is_v070 = is_v073
+is_outline_v073 = is_outline_v074
+is_v073 = is_v074
+is_v072 = is_v074
+is_v071 = is_v074
+is_v070 = is_v074
 
 
 def _set_attr_if_changed(obj, key, val):
@@ -152,7 +152,7 @@ def _sync_common_shader_attrs(obj):
 
 def sync_outline_object(obj, force_full=False):
     """Push RNA properties into an outline-mode arbitrary mesh/text object & its helper light."""
-    if not is_outline_v073(obj):
+    if not is_outline_v074(obj):
         return
     dirty = _sync_common_shader_attrs(obj)
 
@@ -160,16 +160,14 @@ def sync_outline_object(obj, force_full=False):
     if surf_img is not None and surf_img.name not in bpy.data.images:
         surf_img = None
     active_img = surf_img if obj.bh_surface_type in ("TEXTURE", "LASER") else None
-    is_final = bool(force_full or _RENDERING_FINAL)
-    use_preview = (not is_final) and bool(getattr(obj, "bh_viewport_preview", True))
 
     mat = S.shared_outline_material(
+        style_id=obj.bh_ring_style,
         scheme_mode=obj.bh_color_scheme,
         split_arcs=bool(obj.bh_split_arcs),
         crystal=bool(obj.bh_crystal),
         surf_type=obj.bh_surface_type,
         surface_image=active_img,
-        preview=use_preview,
     )
     if obj.material_slots:
         for slot in obj.material_slots:
@@ -191,11 +189,12 @@ def sync_outline_object(obj, force_full=False):
 
 
 def sync_black_hole(obj, force_full=False):
-    """Push RNA property values into Cycles attributes, 2-slot lean materials, and child FX."""
-    if is_outline_v073(obj):
+    """Push RNA property values into Cycles attributes, 2-slot lean materials, and child FX.
+    Core material is always full quality; 视口预览 only hides fog & lowers particle density in viewport."""
+    if is_outline_v074(obj):
         sync_outline_object(obj, force_full=force_full)
         return
-    if not is_v073(obj):
+    if not is_v074(obj):
         return
     dirty = _sync_common_shader_attrs(obj)
     dirty |= _set_attr_if_changed(obj, P.DISTURB_ATTR, P.DISTURB_TO_INDEX.get(obj.bh_disturbance, 0.0))
@@ -208,8 +207,6 @@ def sync_black_hole(obj, force_full=False):
     active_img = surf_img if obj.bh_surface_type in ("TEXTURE", "LASER") else None
     gravity_on = float(obj.get(GRAVITY, DEFAULT_GRAVITY)) > 1e-6
     light_on = bool(obj.get(LIGHT, True))
-    is_final = bool(force_full or _RENDERING_FINAL)
-    use_preview = (not is_final) and bool(getattr(obj, "bh_viewport_preview", True))
 
     mat_car, mat_con = S.shared_core_materials(
         style_id=obj.bh_ring_style,
@@ -222,7 +219,6 @@ def sync_black_hole(obj, force_full=False):
         disturb=obj.bh_disturbance,
         gravity_on=gravity_on,
         light_on=light_on,
-        preview=use_preview,
     )
     if obj.data:
         mats = obj.data.materials
@@ -245,7 +241,7 @@ def sync_black_hole(obj, force_full=False):
                 dirty = True
 
     S.sync_light_colors(obj)
-    FX.sync_fx_children(obj, force_full=is_final)
+    FX.sync_fx_children(obj, force_full=force_full)
 
     if dirty:
         obj.update_tag()
@@ -253,7 +249,11 @@ def sync_black_hole(obj, force_full=False):
 
 def _on_preset_update(obj, context):
     global _APPLYING_PRESET
-    if _APPLYING_PRESET or not is_v073(obj):
+    if _APPLYING_PRESET:
+        return
+    is_sphere = is_v074(obj)
+    is_outline = is_outline_v074(obj)
+    if not (is_sphere or is_outline):
         return
     data = P.PRESET_DATA.get(obj.bh_preset)
     if not data:
@@ -266,15 +266,24 @@ def _on_preset_update(obj, context):
         obj.bh_glow_color = data["glow_color"]
         obj.bh_inner_color = data["inner_color"]
         obj.bh_split_arcs = data.get("split_arcs", False)
-        obj.bh_haze = data["haze"]
-        obj.bh_sparkles = data["sparkles"]
         obj.bh_crystal = data["crystal"]
-        obj.bh_debris = data["debris"]
-        obj.bh_escape_particles = data.get("escape", False)
         obj[P.LIGHT_MULT_ATTR] = float(data["light_strength"])
+        if is_outline:
+            # Apply preset brightness, thickness, and surface type cleanly; skip sphere-only FX
+            obj[BRIGHT] = float(data.get("brightness", 1.0))
+            obj[RING_THICKNESS] = float(data.get("thickness", 1.0))
+            obj.bh_surface_type = data.get("surface_type", "NONE")
+        else:
+            obj.bh_haze = data["haze"]
+            obj.bh_sparkles = data["sparkles"]
+            obj.bh_debris = data["debris"]
+            obj.bh_escape_particles = data.get("escape", False)
     finally:
         _APPLYING_PRESET = False
-    sync_black_hole(obj)
+    if is_outline:
+        sync_outline_object(obj)
+    else:
+        sync_black_hole(obj)
 
 
 def _on_param_update(obj, context):
@@ -392,8 +401,8 @@ def _attach_outline_light(scene, obj, helper_col, char_r, ctr):
     light[TAG] = True
     light[ROLE] = "outline_light"
     S.drive(lamp, "energy", obj,
-            f"{BASE_WATTS * 0.45} * bright * ({char_r * char_r}) * r * r",
-            bright=f'["{BRIGHT}"]', r="scale[0]")
+            f"{BASE_WATTS * 0.45} * bright * mult * ({char_r * char_r}) * r * r",
+            bright=f'["{BRIGHT}"]', mult=f'["{P.LIGHT_MULT_ATTR}"]', r="scale[0]")
     S.drive(lamp, "shadow_soft_size", obj, f"max(abs(r) * {char_r * 0.45}, 0.05)", r="scale[0]")
     for path in ("hide_viewport", "hide_render"):
         S.drive(light, path, obj, "1 - enabled", enabled=f'["{LIGHT}"]')
@@ -470,7 +479,7 @@ class BLACKHOLE_OT_add(bpy.types.Operator):
             sphere.bh_surface_scale = 1.0
             sphere.bh_surface_bump = 0.45
             sphere.bh_surface_invert = False
-            sphere.bh_viewport_preview = True
+            sphere.bh_viewport_preview = False
             sphere[P.LIGHT_MULT_ATTR] = float(d["light_strength"])
         finally:
             _APPLYING_PRESET = False
@@ -546,6 +555,8 @@ class BLACKHOLE_OT_apply_outline(bpy.types.Operator):
             char_r, ctr = _compute_outline_bounds(obj)
             obj[P.OUTLINE_TAG] = True
             obj[P.OUTLINE_SIZE_ATTR] = float(char_r)
+            obj[P.OUTLINE_CENTER_ATTR] = ctr
+            obj[P.LIGHT_MULT_ATTR] = 1.0
             obj[BRIGHT] = 1.0
             obj.id_properties_ui(BRIGHT).update(min=0, soft_max=4)
             obj[CLEAR] = DEFAULT_CLEAR
@@ -565,6 +576,8 @@ class BLACKHOLE_OT_apply_outline(bpy.types.Operator):
 
             _APPLYING_PRESET = True
             try:
+                obj.bh_preset = "ENERGY_DOME"
+                obj.bh_ring_style = "SPLIT"
                 obj.bh_color_scheme = "SPECTRAL"
                 obj.bh_main_color = (1.0, 0.45, 0.80)
                 obj.bh_glow_color = (1.0, 0.12, 0.56)
@@ -578,7 +591,7 @@ class BLACKHOLE_OT_apply_outline(bpy.types.Operator):
                 obj.bh_surface_scale = 1.0
                 obj.bh_surface_bump = 0.45
                 obj.bh_surface_invert = False
-                obj.bh_viewport_preview = True
+                obj.bh_viewport_preview = False
             finally:
                 _APPLYING_PRESET = False
 
@@ -644,8 +657,8 @@ class BLACKHOLE_OT_remove_outline(bpy.types.Operator):
                     bpy.data.objects.remove(ch, do_unlink=True)
 
             # Remove outline custom properties cleanly
-            for key in (P.OUTLINE_TAG, P.OUTLINE_SIZE_ATTR, P.OUTLINE_ORIG_MATS_TAG,
-                        P.OUTLINE_ORIG_VIS_TAG, P.COLLECTION_NAME_TAG):
+            for key in (P.OUTLINE_TAG, P.OUTLINE_SIZE_ATTR, P.OUTLINE_CENTER_ATTR,
+                        P.OUTLINE_ORIG_MATS_TAG, P.OUTLINE_ORIG_VIS_TAG, P.COLLECTION_NAME_TAG):
                 if key in obj:
                     del obj[key]
             obj.update_tag()
@@ -710,10 +723,8 @@ class BLACKHOLE_PT_panel(bpy.types.Panel):
             if outline:
                 layout.label(text="当前：轮廓模式（任意物体）", icon="OUTLINER_OB_MESH")
 
-            if is_v073(obj) or outline:
-                r = layout.row()
-                r.enabled = not outline
-                r.prop(obj, "bh_preset", text="预设")
+            if is_v074(obj) or outline:
+                layout.prop(obj, "bh_preset", text="预设")
 
             r_diam = layout.row()
             r_diam.enabled = not outline
@@ -725,7 +736,7 @@ class BLACKHOLE_PT_panel(bpy.types.Panel):
             if GRAVITY in obj or outline:
                 r_g = layout.row()
                 r_g.enabled = not outline
-                if is_v073(obj):
+                if is_v074(obj):
                     r_g.prop(obj, "bh_gravity_ui", text="引力", slider=True)
                 elif not outline:
                     r_g.prop(obj, f'["{GRAVITY}"]', text="引力", slider=True)
@@ -741,9 +752,11 @@ class BLACKHOLE_PT_panel(bpy.types.Panel):
             if RING_THICKNESS in obj:
                 layout.prop(obj, f'["{RING_THICKNESS}"]', text="光环厚度", slider=True)
 
-            if is_v073(obj) or outline:
+            if is_v074(obj) or outline:
                 layout.prop(obj, "bh_illuminate_ui", text="照亮周围")
-                layout.prop(obj, "bh_viewport_preview", text="视口预览")
+                r_vp = layout.row()
+                r_vp.enabled = not outline
+                r_vp.prop(obj, "bh_viewport_preview", text="视口预览" if not outline else "视口预览（仅球体）")
             else:
                 layout.prop(obj, f'["{LIGHT}"]', text="照亮周围")
 
@@ -771,9 +784,7 @@ class BLACKHOLE_PT_style_panel(bpy.types.Panel):
             return
         outline = is_outline_v073(obj)
 
-        r_st = layout.row()
-        r_st.enabled = not outline
-        r_st.prop(obj, "bh_ring_style", text="光环样式")
+        layout.prop(obj, "bh_ring_style", text="光环样式")
 
         layout.prop(obj, "bh_split_arcs", text="分色细弧")
         arcs_col = layout.column(align=True)
@@ -857,8 +868,8 @@ _OBJECT_PROPS = (
         get=_get_light_ui, set=_set_light_ui)),
     ("bh_viewport_preview", lambda: BoolProperty(
         name="视口预览",
-        description="在视口中显示轻量预览（减少粒子/碎石、关闭体积雾、跳过表面与晶面、简化光环与细弧），最终渲染（F12/动画/命令行）自动恢复完整画质",
-        default=True, update=_on_param_update)),
+        description="在视口中临时隐藏体积雾并降低粒子/碎石数量（核心外观、细弧、表面效果与晶体面完全保留），最终渲染自动保持完整画质",
+        default=False, update=_on_param_update)),
     ("bh_preset", lambda: EnumProperty(
         name="预设", items=P.PRESETS, default="ENERGY_DOME", update=_on_preset_update)),
     ("bh_ring_style", lambda: EnumProperty(
@@ -944,61 +955,6 @@ _CLASSES = (
 )
 
 
-def _enter_final_render(scene=None):
-    global _RENDERING_FINAL
-    if _SUPPRESS_FINAL_SWAP or _RENDERING_FINAL:
-        return
-    _RENDERING_FINAL = True
-    for obj in bpy.data.objects:
-        if (is_v073(obj) or is_outline_v073(obj)) and getattr(obj, "bh_viewport_preview", False):
-            sync_black_hole(obj, force_full=True)
-
-
-def _exit_final_render(scene=None):
-    global _RENDERING_FINAL, _RENDER_INIT_ACTIVE
-    was = _RENDERING_FINAL
-    _RENDERING_FINAL = False
-    _RENDER_INIT_ACTIVE = False
-    if not was:
-        return
-    for obj in bpy.data.objects:
-        if (is_v073(obj) or is_outline_v073(obj)) and getattr(obj, "bh_viewport_preview", False):
-            sync_black_hole(obj, force_full=False)
-
-
-@bpy.app.handlers.persistent
-def _on_render_init(scene, depsgraph=None):
-    global _RENDER_INIT_ACTIVE
-    if _SUPPRESS_FINAL_SWAP:
-        return
-    _RENDER_INIT_ACTIVE = True
-    _enter_final_render(scene)
-
-
-@bpy.app.handlers.persistent
-def _on_render_pre(scene, depsgraph=None):
-    if _SUPPRESS_FINAL_SWAP:
-        return
-    if not _RENDERING_FINAL:
-        _enter_final_render(scene)
-
-
-@bpy.app.handlers.persistent
-def _on_render_post(scene, depsgraph=None):
-    if not _RENDER_INIT_ACTIVE:
-        _exit_final_render(scene)
-
-
-@bpy.app.handlers.persistent
-def _on_render_complete(scene, depsgraph=None):
-    _exit_final_render(scene)
-
-
-@bpy.app.handlers.persistent
-def _on_render_cancel(scene, depsgraph=None):
-    _exit_final_render(scene)
-
-
 @bpy.app.handlers.persistent
 def _on_depsgraph_update(scene, depsgraph):
     """Cheap selective sync:
@@ -1019,7 +975,7 @@ def _on_depsgraph_update(scene, depsgraph):
             _RECONCILING_COLS = False
     if mat_upd or sc_upd:
         for obj in scene.objects:
-            if not is_v073(obj):
+            if not is_v074(obj):
                 continue
             if mat_upd and obj.bh_debris and getattr(obj, "bh_debris_material", None) is None:
                 FX.sync_debris_material(obj)
@@ -1029,11 +985,6 @@ def _on_depsgraph_update(scene, depsgraph):
 
 _HANDLER_PAIRS = (
     ("depsgraph_update_post", _on_depsgraph_update),
-    ("render_init", _on_render_init),
-    ("render_pre", _on_render_pre),
-    ("render_post", _on_render_post),
-    ("render_complete", _on_render_complete),
-    ("render_cancel", _on_render_cancel),
 )
 
 
@@ -1049,7 +1000,6 @@ def register():
 
 
 def unregister():
-    _exit_final_render()
     for hname, fn in _HANDLER_PAIRS:
         hlist = getattr(bpy.app.handlers, hname)
         if fn in hlist:

@@ -1,4 +1,4 @@
-"""Cycles ShaderNodeTree builders for 黑洞能源 0.7.3 (feature-pruned 2-slot lean graphs)."""
+"""Cycles ShaderNodeTree builders for 黑洞能源 0.7.4 (feature-pruned 2-slot lean graphs)."""
 import math
 import bpy
 from . import presets as P
@@ -230,11 +230,11 @@ def inner_ring_emission(g, b, is_custom, main_col, default_col=(.010, .011, .021
 
 
 def shared_split_arcs_group(scheme_mode="SPECTRAL", gap_on=False):
-    """Lean scheme-specialized ShaderNodeTree for 分色细弧 (0.7.3).
+    """Lean scheme-specialized ShaderNodeTree for 分色细弧 (0.7.4).
     Only builds the active colour scheme (叠色 or 自定义), prunes gap trig when 断口长度 == 0."""
     is_custom = (scheme_mode == "CUSTOM")
     tag = ("自定义" if is_custom else "叠色") + ("·断口" if gap_on else "")
-    label = f"黑洞 · 分色细弧 · {tag} 0.7.3"
+    label = f"黑洞 · 分色细弧 · {tag} 0.7.4"
     existing = bpy.data.node_groups.get(label)
     if existing and existing.type == "SHADER":
         return existing
@@ -427,10 +427,10 @@ def shared_split_arcs_group(scheme_mode="SPECTRAL", gap_on=False):
 
 
 def shared_crystal_facets_group(scheme_mode="SPECTRAL"):
-    """Lean scheme-specialized ShaderNodeTree for 晶体面 (0.7.3)."""
+    """Lean scheme-specialized ShaderNodeTree for 晶体面 (0.7.4)."""
     is_custom = (scheme_mode == "CUSTOM")
     tag = "自定义" if is_custom else "叠色"
-    label = f"黑洞 · 晶体面 · {tag} 0.7.3"
+    label = f"黑洞 · 晶体面 · {tag} 0.7.4"
     existing = bpy.data.node_groups.get(label)
     if existing and existing.type == "SHADER":
         return existing
@@ -534,10 +534,10 @@ def shared_crystal_facets_group(scheme_mode="SPECTRAL"):
 
 
 def shared_surface_fx_group(surf_type="CONTOUR", surface_image=None):
-    """Mode-specialized ShaderNodeTree for 表面效果 (CONTOUR / TEXTURE / LASER) in 0.7.3.
+    """Mode-specialized ShaderNodeTree for 表面效果 (CONTOUR / TEXTURE / LASER) in 0.7.4.
     Never evaluates 3x 3D Noise when TEXTURE is active, and never exists in the shader when NONE."""
     img_name = surface_image.name if (surface_image is not None and surf_type in ("TEXTURE", "LASER")) else None
-    label = f"黑洞 · 表面效果 · {surf_type}" + (f" · {img_name}" if img_name else "") + " 0.7.3"
+    label = f"黑洞 · 表面效果 · {surf_type}" + (f" · {img_name}" if img_name else "") + " 0.7.4"
     existing = bpy.data.node_groups.get(label)
     if existing and existing.type == "SHADER":
         if surface_image is not None:
@@ -1133,123 +1133,39 @@ STYLE_BUILDERS = {
 }
 
 
-def style_preview(g, ctx, style_id):
-    """Ultra-lightweight viewport preview rim (zero 4D noise, main band only) keeping
-    exact dark-core boundary, rim position, and recognisable colour/style."""
-    m, v = g.scalar, g.vector
-    b, align, cross = ctx["b"], ctx["align"], ctx["cross"]
-    thickness, is_custom = ctx["thickness"], ctx["is_custom"]
-    main_col, glow_col = ctx["main_col"], ctx["glow_col"]
-
-    t = m("MAXIMUM", thickness, .10)
-    if style_id == "MULTI_RING":
-        base_r = 1.055
-        cover = g.ramp(m("ADD", .5, m("MULTIPLY", m("SUBTRACT", b, 1.045), 62)), [(0, 1), (1, 0)], "预览暗盘")
-        c_core = hot_core_color(g, main_col, .62) if is_custom else (.78, .94, 1.0)
-        c_glow = glow_col if is_custom else (.68, .22, 1.0)
-        r_d = m("DIVIDE", m("SUBTRACT", b, 1.055), t)
-        core = g.lobe(r_d, .009, "预览主环")
-        halo = g.lobe(m("SUBTRACT", r_d, .045), .075, "预览光晕")
-        em = v("ADD", v("SCALE", c_core, m("MULTIPLY", 16.0, core)), v("SCALE", c_glow, m("MULTIPLY", 5.5, halo)))
-        return dict(emission=em, cover=cover, base_r=base_r)
-
-    if style_id == "ACCRETION":
-        base_r = 1.02
-        cover = g.ramp(m("ADD", .5, m("MULTIPLY", m("SUBTRACT", b, 1.008), 64)), [(0, 1), (1, 0)], "预览暗盘")
-        c_core = hot_core_color(g, main_col, .60) if is_custom else (1.0, .90, .96)
-        c_band = main_col if is_custom else (1.0, .28, .72)
-        c_glow = glow_col if is_custom else (.56, .20, 1.0)
-        r_in = g.lobe(m("DIVIDE", m("SUBTRACT", b, 1.008), t), .007, "预览内环")
-        u = m("DIVIDE", m("SUBTRACT", b, 1.055), m("MULTIPLY", .36, m("MINIMUM", t, 2.2)))
-        band = g.ramp(u, [(0.0, 0.0), (.15, 1.0), (.65, .55), (1.0, 0.0)], "预览光带")
-        em = v("ADD", v("SCALE", c_core, m("MULTIPLY", 14.0, r_in)),
-                      v("SCALE", g.mix_vec(.35, c_band, c_glow), m("MULTIPLY", 4.5, band)))
-        return dict(emission=em, cover=cover, base_r=base_r)
-
-    if style_id == "LAYERED":
-        base_r = 1.02
-        cover = g.ramp(m("ADD", .5, m("MULTIPLY", m("SUBTRACT", b, 1.005), 68)), [(0, 1), (1, 0)], "预览暗盘")
-        r = m("DIVIDE", m("SUBTRACT", b, 1.0), m("MINIMUM", m("MAXIMUM", thickness, .20), 1.65))
-        c_hot = hot_core_color(g, main_col, .65) if is_custom else (.96, .95, 1.0)
-        c_red = glow_col if is_custom else (.88, .10, .14)
-        l_in = g.lobe(m("SUBTRACT", r, .010), .012, "预览内环")
-        l_mid = g.lobe(m("SUBTRACT", r, .28), .085, "预览主带")
-        l_out = g.lobe(m("SUBTRACT", r, .54), .18, "预览红晕")
-        em = v("ADD", v("SCALE", c_hot, m("ADD", m("MULTIPLY", 13.0, l_in), m("MULTIPLY", 7.0, l_mid))),
-                      v("SCALE", c_red, m("MULTIPLY", 2.4, l_out)))
-        return dict(emission=em, cover=cover, base_r=base_r)
-
-    if style_id == "CONCENTRIC":
-        base_r = 1.02
-        t_s = g.node("ShaderNodeClamp", "预览同心厚", [(0, thickness), (1, .30), (2, 1.35)], clamp_type="MINMAX").outputs[0]
-        be = m("ADD", 1.0, m("DIVIDE", m("SUBTRACT", b, 1.0), t_s))
-        disc_cov = g.ramp(m("ADD", .5, m("MULTIPLY", m("SUBTRACT", b, 1.00), 68)), [(0, 1.0), (1, 0.0)], "预览黑盘")
-        ring_cov = g.ramp_range(be, 1.00, 2.00, [(1.00, .48), (1.50, .45), (1.95, .05), (2.00, 0.0)], "预览灰环")
-        cover = m("MAXIMUM", disc_cov, ring_cov)
-        c_main = hot_core_color(g, main_col, .65) if is_custom else (1.0, .95, .86)
-        r_in = g.lobe(m("SUBTRACT", be, 1.23), .035, "预览同心内亮")
-        r_out = g.lobe(m("SUBTRACT", be, 1.92), .018, "预览同心外亮")
-        em = v("SCALE", c_main, m("ADD", m("MULTIPLY", 8.5, r_in), m("MULTIPLY", 5.5, r_out)))
-        return dict(emission=em, cover=cover, base_r=base_r)
-
-    # SPLIT or THIN_EDGE (exact P.CREST main band, no 4D noise, no split arcs)
-    radial = m("DIVIDE", m("SUBTRACT", b, P.CREST), t)
-    is_thin = (style_id == "THIN_EDGE")
-    core = g.lobe(radial, .0045 if is_thin else .0065, "预览主带")
-    halo = g.lobe(m("SUBTRACT", radial, .006), .018 if is_thin else .028, "预览主晕")
-    c_core = hot_core_color(g, main_col, .62) if is_custom else (1.0, .86, .96)
-    c_glow = glow_col if is_custom else ((.72, .24, 1.0) if is_thin else (1.0, .03, .48))
-    em = v("ADD", v("SCALE", c_core, m("MULTIPLY", 16.0, core)),
-                  v("SCALE", c_glow, m("MULTIPLY", 4.0 if is_thin else 8.5, halo)))
-    return dict(emission=em, cover=None, base_r=P.CREST)
-
-
 def build_core_shader(g, style_id, scheme_mode="SPECTRAL", shell_role="CARRIER",
                       split_arcs=False, arc_gap_on=False, crystal=False, surf_type="NONE", surface_image=None,
-                      disturb="NONE", gravity_on=True, light_on=False, preview=False):
+                      disturb="NONE", gravity_on=True, light_on=False):
     """Build a lean, feature-pruned ShaderNodeTree for a single shell ('CARRIER' or 'CONTACT').
-    When preview=True (视口预览), skips arcs/surface/crystal/AO/4D-noise/disturbance for fast viewport refresh."""
+    Identical in viewport and final render (视口预览 only hides fog and lowers particle counts)."""
     m, v = g.scalar, g.vector
     is_custom = (scheme_mode == "CUSTOM")
     is_carrier = (shell_role == "CARRIER")
-    if preview:
-        split_arcs = False
-        arc_gap_on = False
-        crystal = False
-        surf_type = "NONE"
-        surface_image = None
-        disturb = "NONE"
-        light_on = False
     has_surf = (surf_type in ("CONTOUR", "LASER") or (surf_type == "TEXTURE" and surface_image is not None))
 
     geo = g.node("ShaderNodeNewGeometry", "正面交点")
     lp = g.node("ShaderNodeLightPath", "光路判定")
     b, closest, local, ray_back, d_obj = g.ray_coordinates(geo)
 
-    radial_dir = v("NORMALIZE", closest) if (not preview and style_id in ("SPLIT", "ACCRETION", "LAYERED")) else None
+    radial_dir = v("NORMALIZE", closest) if style_id in ("SPLIT", "ACCRETION", "LAYERED") else None
 
-    # Picture-space orthonormal basis: skipped in preview if style doesn't need align/cross!
-    need_frame = (not preview) or has_surf or split_arcs
-    if need_frame:
-        cam_up_w = v("NORMALIZE", g.transform((0, 1, 0), "CAMERA", "WORLD", "VECTOR"))
-        cam_rt_w = v("NORMALIZE", g.transform((1, 0, 0), "CAMERA", "WORLD", "VECTOR"))
-        raw_right = v("CROSS_PRODUCT", cam_up_w, ray_back)
-        fb_right = v("CROSS_PRODUCT", cam_rt_w, ray_back)
-        use_fb = m("LESS_THAN", v("LENGTH", raw_right), 1e-3)
-        ray_right = v("NORMALIZE", g.mix_vec(use_fb, raw_right, fb_right))
-        ray_up = v("NORMALIZE", v("CROSS_PRODUCT", ray_back, ray_right))
+    cam_up_w = v("NORMALIZE", g.transform((0, 1, 0), "CAMERA", "WORLD", "VECTOR"))
+    cam_rt_w = v("NORMALIZE", g.transform((1, 0, 0), "CAMERA", "WORLD", "VECTOR"))
+    raw_right = v("CROSS_PRODUCT", cam_up_w, ray_back)
+    fb_right = v("CROSS_PRODUCT", cam_rt_w, ray_back)
+    use_fb = m("LESS_THAN", v("LENGTH", raw_right), 1e-3)
+    ray_right = v("NORMALIZE", g.mix_vec(use_fb, raw_right, fb_right))
+    ray_up = v("NORMALIZE", v("CROSS_PRODUCT", ray_back, ray_right))
 
-        closest_w = g.transform(closest, "OBJECT", "WORLD", "VECTOR")
-        rx = v("DOT_PRODUCT", closest_w, ray_right)
-        ry = v("DOT_PRODUCT", closest_w, ray_up)
-        rlen = m("MAXIMUM", m("SQRT", m("ADD", m("MULTIPLY", rx, rx), m("MULTIPLY", ry, ry))), 1e-6)
-        ux, uy = m("DIVIDE", rx, rlen), m("DIVIDE", ry, rlen)
-        phi = m("MULTIPLY", g.attribute(P.RING_ANGLE), math.pi / 180.0)
-        tx, ty = m("SINE", phi), m("COSINE", phi)
-        align = m("ADD", m("MULTIPLY", ux, tx), m("MULTIPLY", uy, ty))
-        cross = m("SUBTRACT", m("MULTIPLY", ux, ty), m("MULTIPLY", uy, tx))
-    else:
-        ray_right = ray_up = ux = uy = align = cross = None
+    closest_w = g.transform(closest, "OBJECT", "WORLD", "VECTOR")
+    rx = v("DOT_PRODUCT", closest_w, ray_right)
+    ry = v("DOT_PRODUCT", closest_w, ray_up)
+    rlen = m("MAXIMUM", m("SQRT", m("ADD", m("MULTIPLY", rx, rx), m("MULTIPLY", ry, ry))), 1e-6)
+    ux, uy = m("DIVIDE", rx, rlen), m("DIVIDE", ry, rlen)
+    phi = m("MULTIPLY", g.attribute(P.RING_ANGLE), math.pi / 180.0)
+    tx, ty = m("SINE", phi), m("COSINE", phi)
+    align = m("ADD", m("MULTIPLY", ux, tx), m("MULTIPLY", uy, ty))
+    cross = m("SUBTRACT", m("MULTIPLY", ux, ty), m("MULTIPLY", uy, tx))
 
     main_col = g.attribute(P.MAIN_COL_ATTR, "Color") if is_custom else None
     glow_col = g.attribute(P.GLOW_COL_ATTR, "Color") if (is_custom or (not is_carrier and light_on)) else None
@@ -1263,7 +1179,7 @@ def build_core_shader(g, style_id, scheme_mode="SPECTRAL", shell_role="CARRIER",
         is_custom=is_custom, main_col=main_col, glow_col=glow_col, inner_col=inner_col,
         ray_right=ray_right, ray_up=ray_up,
     )
-    res = style_preview(g, ctx, style_id) if preview else STYLE_BUILDERS[style_id](g, ctx)
+    res = STYLE_BUILDERS[style_id](g, ctx)
     combined = res["emission"]
     cover = res.get("cover")
     base_r = res.get("base_r", P.CREST)
@@ -1516,27 +1432,17 @@ def sync_light_colors(sphere):
 
 
 def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_on, crystal,
-                         surf_type, surface_image, disturb, gravity_on, light_on, preview=False):
+                         surf_type, surface_image, disturb, gravity_on, light_on):
     # Normalize unused flags so cache hits are maximized!
-    if preview:
-        eff_arcs = False
-        eff_gap = False
-        eff_cryst = False
-        eff_surf = "NONE"
-        img_key = ""
-        eff_dist = "NONE"
-        eff_light = False
-    else:
-        eff_arcs = bool(split_arcs)
-        eff_gap = bool(split_arcs and arc_gap_on)
-        eff_cryst = bool(crystal)
-        eff_surf = surf_type if (surf_type in ("CONTOUR", "LASER") or (surf_type == "TEXTURE" and surface_image is not None)) else "NONE"
-        img_key = surface_image.name if (surface_image is not None and eff_surf in ("TEXTURE", "LASER")) else ""
-        eff_dist = disturb if gravity_on else "NONE"
-        eff_light = bool(light_on) if shell_role == "CONTACT" else False
+    eff_arcs = bool(split_arcs)
+    eff_gap = bool(split_arcs and arc_gap_on)
+    eff_cryst = bool(crystal)
+    eff_surf = surf_type if (surf_type in ("CONTOUR", "LASER") or (surf_type == "TEXTURE" and surface_image is not None)) else "NONE"
+    img_key = surface_image.name if (surface_image is not None and eff_surf in ("TEXTURE", "LASER")) else ""
+    eff_dist = disturb if gravity_on else "NONE"
+    eff_light = bool(light_on) if shell_role == "CONTACT" else False
 
     key_str = "|".join([
-        "VP" if preview else "FULL",
         style_id, scheme_mode, shell_role,
         ("AG" if eff_gap else "A1") if eff_arcs else "A0",
         "C1" if eff_cryst else "C0",
@@ -1546,15 +1452,13 @@ def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_
     ])
     for mat in bpy.data.materials:
         if mat.library is None and mat.get(P.MATERIAL_KEY_TAG) == key_str:
-            if not preview and surface_image is not None and eff_surf in ("TEXTURE", "LASER"):
+            if surface_image is not None and eff_surf in ("TEXTURE", "LASER"):
                 shared_surface_fx_group(eff_surf, surface_image)
             return mat
 
     style_label = P.STYLE_LABELS[style_id]
     shell_tag = "外壳" if shell_role == "CARRIER" else "内核"
     flags = []
-    if preview:
-        flags.append("预览")
     if scheme_mode == "CUSTOM":
         flags.append("自选")
     if eff_arcs:
@@ -1570,7 +1474,7 @@ def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_
     if eff_light:
         flags.append("接触光")
     suffix = ("·" + "+".join(flags)) if flags else ""
-    label = f"黑洞 · {style_label} · {shell_tag}{suffix} 0.7.3"
+    label = f"黑洞 · {style_label} · {shell_tag}{suffix} 0.7.4"
 
     tree = bpy.data.node_groups.new(label, "ShaderNodeTree")
     tree.interface.new_socket(name="表面", in_out="OUTPUT", socket_type="NodeSocketShader")
@@ -1579,7 +1483,7 @@ def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_
         g, style_id, scheme_mode=scheme_mode, shell_role=shell_role,
         split_arcs=eff_arcs, arc_gap_on=eff_gap, crystal=eff_cryst, surf_type=eff_surf,
         surface_image=surface_image, disturb=eff_dist,
-        gravity_on=gravity_on, light_on=eff_light, preview=preview,
+        gravity_on=gravity_on, light_on=eff_light,
     ))])
 
     mat = bpy.data.materials.new(label)
@@ -1601,15 +1505,15 @@ def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_
 
 def shared_core_materials(style_id, scheme_mode="SPECTRAL", split_arcs=False, arc_gap_on=False,
                           crystal=False, surf_type="NONE", surface_image=None, disturb="NONE",
-                          gravity_on=True, light_on=False, preview=False):
+                          gravity_on=True, light_on=False):
     """Return (mat_carrier_slot0, mat_contact_slot1) for the 2-shell core mesh."""
     mat_car = _make_shell_material(
         style_id, scheme_mode, "CARRIER", split_arcs, arc_gap_on, crystal,
-        surf_type, surface_image, disturb, gravity_on, False, preview=preview,
+        surf_type, surface_image, disturb, gravity_on, False,
     )
     mat_con = _make_shell_material(
         style_id, scheme_mode, "CONTACT", split_arcs, arc_gap_on, crystal,
-        surf_type, surface_image, disturb, gravity_on, light_on, preview=preview,
+        surf_type, surface_image, disturb, gravity_on, light_on,
     )
     return mat_car, mat_con
 
@@ -1618,13 +1522,13 @@ def shared_core_material(style_id, surface_image=None):
     """Compatibility helper returning the default CARRIER material for a style."""
     return _make_shell_material(
         style_id, "SPECTRAL", "CARRIER", False, False, False,
-        "TEXTURE" if surface_image else "NONE", surface_image, "NONE", True, False, preview=False,
+        "TEXTURE" if surface_image else "NONE", surface_image, "NONE", True, False,
     )
 
 
 def shared_lens_material():
     """Minimal viewport-guide material (黑洞 · 引力壳 is hide_render=True)."""
-    label = "黑洞 · 引力壳 0.7.3"
+    label = "黑洞 · 引力壳 0.7.4"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "lens":
         return original
@@ -1646,20 +1550,274 @@ def shared_lens_material():
 
 
 # ---------------------------------------------------------------------------
-# Arbitrary-mesh Outline Mode shader (Addition E: works on Suzanne, Torus,
-# flat-shaded Cube, thin 3D Text, concave shapes; scale-invariant rim!)
+# Arbitrary-mesh Outline Mode shader (0.7.4: all 6 preset styles mapped to
+# silhouette equivalents + clean object-space 等高线/贴图/镭射 & 3D 晶体面!)
 # ---------------------------------------------------------------------------
 
-def build_outline_shader(g, scheme_mode="SPECTRAL", split_arcs=True, crystal=False,
-                         surf_type="NONE", surface_image=None, preview=False):
-    """Build a scale-invariant silhouette black-hole shader for arbitrary meshes/text."""
+def shared_outline_crystal_group(scheme_mode="SPECTRAL"):
+    """Clean 3D object-space Voronoi crystal facets for arbitrary outline meshes (scale-invariant)."""
+    is_custom = (scheme_mode == "CUSTOM")
+    label = f"黑洞 · 轮廓晶体面 · {'自选' if is_custom else '叠色'} 0.7.4"
+    existing = bpy.data.node_groups.get(label)
+    if existing and existing.type == "SHADER":
+        return existing
+
+    tree = bpy.data.node_groups.new(label, "ShaderNodeTree")
+    def _in(name, stype, default=0.0):
+        s = tree.interface.new_socket(name=name, in_out="INPUT", socket_type=stype)
+        if hasattr(s, "default_value"):
+            s.default_value = default
+        return s
+
+    _in("物体坐标", "NodeSocketVector", (0.0, 0.0, 0.0))
+    _in("物体法线", "NodeSocketVector", (0.0, 0.0, 1.0))
+    _in("遮罩", "NodeSocketFloat", 1.0)
+    _in("亮度", "NodeSocketFloat", 1.0)
+    if is_custom:
+        _in("主色", "NodeSocketColor", (1.0, 0.45, 0.80, 1.0))
+        _in("辉光色", "NodeSocketColor", (1.0, 0.12, 0.56, 1.0))
+        _in("内部色", "NodeSocketColor", (0.48, 0.18, 0.34, 1.0))
+
+    tree.interface.new_socket(name="晶面发光", in_out="OUTPUT", socket_type="NodeSocketColor")
+    tree.interface.new_socket(name="透射调制", in_out="OUTPUT", socket_type="NodeSocketFloat")
+
+    g = Graph(tree)
+    m, v = g.scalar, g.vector
+    gin = g.node("NodeGroupInput", "轮廓晶面输入")
+    p_obj = gin.outputs["物体坐标"]
+    n_obj = gin.outputs["物体法线"]
+    cover = gin.outputs["遮罩"]
+    brightness = gin.outputs["亮度"]
+
+    # 3D Voronoi cells in normalized object space -> angular flat crystal facets on ANY mesh!
+    vor_f1 = g.node("ShaderNodeTexVoronoi", "晶胞F1", [
+        ("Vector", p_obj), ("Scale", 2.15), ("Randomness", 0.82),
+    ], voronoi_dimensions="3D", feature="F1")
+    vor_edge = g.node("ShaderNodeTexVoronoi", "晶棱距离", [
+        ("Vector", p_obj), ("Scale", 2.15), ("Randomness", 0.82),
+    ], voronoi_dimensions="3D", feature="DISTANCE_TO_EDGE")
+
+    cell_pos = vor_f1.outputs["Position"]
+    wn = g.node("ShaderNodeTexWhiteNoise", "晶胞随机", [("Vector", cell_pos)], noise_dimensions="3D")
+    wn_rgb = g.node("ShaderNodeSeparateColor", "晶胞色值", [(0, wn.outputs["Color"])])
+    wn_val = wn.outputs["Value"]
+    wn_warm = wn_rgb.outputs["Red"]
+
+    # Per-cell pseudo-facet normal blended with mesh normal so adjacent cells catch light differently
+    f_dir = v("NORMALIZE", v("ADD", v("SUBTRACT", wn.outputs["Color"], (0.5, 0.5, 0.5)), v("SCALE", n_obj, 0.55)))
+    lit = g.clamp01(m("ADD", m("MULTIPLY", v("DOT_PRODUCT", f_dir, (-0.42, -0.58, 0.70)), 0.5), 0.5))
+    f_raw = g.clamp01(m("ADD", m("MULTIPLY", lit, 0.58), m("MULTIPLY", wn_val, 0.42)))
+    f_val = g.ramp(f_raw, [(0.0, 0.04), (0.36, 0.16), (0.66, 0.68), (1.0, 1.0)], "轮廓晶面明暗")
+
+    edge_hi = g.ramp_range(vor_edge.outputs["Distance"], 0.0, 0.036, [
+        (0.0, 1.0), (0.014, 0.34), (0.036, 0.0),
+    ], "轮廓晶棱高光")
+
+    if is_custom:
+        f_cool = g.mix_vec(0.42, gin.outputs["内部色"], gin.outputs["辉光色"])
+        f_warm = g.mix_vec(0.55, gin.outputs["主色"], (1.0, 0.88, 0.80))
+    else:
+        f_cool = (0.28, 0.18, 0.54)
+        f_warm = (0.98, 0.46, 0.52)
+    warm_fac = g.ramp(m("ADD", m("MULTIPLY", wn_warm, 0.65), m("MULTIPLY", f_val, 0.35)),
+                      [(0.0, 0.0), (0.36, 0.22), (0.68, 0.86), (1.0, 1.0)], "轮廓晶面冷暖")
+    facet_tint = g.mix_vec(warm_fac, f_cool, f_warm)
+
+    facet_luma = m("ADD", 0.005, m("MULTIPLY", f_val, 0.082))
+    edge_col = g.mix_vec(0.48, facet_tint, (1.0, 0.92, 0.98))
+    facet_em = v("ADD", v("SCALE", facet_tint, facet_luma),
+                        v("SCALE", edge_col, m("MULTIPLY", edge_hi, 0.095)))
+    bright_fac = m("ADD", 0.72, m("MULTIPLY", brightness, 0.28))
+    out_em = v("SCALE", facet_em, m("MULTIPLY", cover, bright_fac))
+    trans_mod = m("ADD", 1.0, m("MULTIPLY", cover, m("MULTIPLY", m("SUBTRACT", f_val, 0.40), 0.85)))
+
+    g.node("NodeGroupOutput", "轮廓晶体面输出", [(0, out_em), (1, trans_mod)])
+    return tree
+
+
+def shared_outline_surface_fx_group(surf_type="CONTOUR", surface_image=None):
+    """Clean 3D object-space 表面效果 (CONTOUR / TEXTURE / LASER) for arbitrary outline meshes.
+    Uses true tangent-plane finite differences (no spherical normalization!) so lines stay
+    crisp and glowing on the dark body across Suzanne, Torus, flat Cube, and 3D Text."""
+    img_name = surface_image.name if (surface_image is not None and surf_type in ("TEXTURE", "LASER")) else None
+    label = f"黑洞 · 轮廓表面效果 · {surf_type}" + (f" · {img_name}" if img_name else "") + " 0.7.4"
+    existing = bpy.data.node_groups.get(label)
+    if existing and existing.type == "SHADER":
+        if surface_image is not None:
+            for n in existing.nodes:
+                if n.type == "TEX_IMAGE":
+                    n.image = surface_image
+        return existing
+
+    tree = bpy.data.node_groups.new(label, "ShaderNodeTree")
+    def _in(name, stype, default=0.0):
+        s = tree.interface.new_socket(name=name, in_out="INPUT", socket_type=stype)
+        if hasattr(s, "default_value"):
+            s.default_value = default
+        return s
+
+    _in("物体坐标", "NodeSocketVector", (0.0, 0.0, 0.0))
+    _in("物体法线", "NodeSocketVector", (0.0, 0.0, 1.0))
+    _in("右向物体", "NodeSocketVector", (1.0, 0.0, 0.0))
+    _in("上向物体", "NodeSocketVector", (0.0, 0.0, 1.0))
+    _in("视线物体", "NodeSocketVector", (0.0, -1.0, 0.0))
+    _in("遮罩", "NodeSocketFloat", 1.0)
+    _in("强度", "NodeSocketFloat", 1.0)
+    _in("线条颜色", "NodeSocketColor", (0.86, 0.72, 1.0, 1.0))
+    _in("线条粗细", "NodeSocketFloat", 1.0)
+    _in("大小", "NodeSocketFloat", 1.0)
+    _in("凹凸", "NodeSocketFloat", 0.45)
+    _in("反相", "NodeSocketFloat", 0.0)
+
+    tree.interface.new_socket(name="表面发光", in_out="OUTPUT", socket_type="NodeSocketColor")
+    tree.interface.new_socket(name="暗部压深", in_out="OUTPUT", socket_type="NodeSocketFloat")
+
+    g = Graph(tree)
+    m, v = g.scalar, g.vector
+    gin = g.node("NodeGroupInput", "轮廓表面输入")
+
+    p0 = gin.outputs["物体坐标"]
+    n_obj = gin.outputs["物体法线"]
+    r_obj = gin.outputs["右向物体"]
+    u_obj = gin.outputs["上向物体"]
+    d_obj = gin.outputs["视线物体"]
+    cover = gin.outputs["遮罩"]
+    strength = gin.outputs["强度"]
+    line_col = gin.outputs["线条颜色"]
+    line_w_in = gin.outputs["线条粗细"]
+    scale_in = gin.outputs["大小"]
+    bump_in = gin.outputs["凹凸"]
+    invert_in = gin.outputs["反相"]
+
+    is_laser = (surf_type == "LASER")
+    use_image = (surface_image is not None and surf_type in ("TEXTURE", "LASER"))
+    scale = m("MAXIMUM", scale_in, 0.10)
+
+    # Project r_obj / u_obj onto the local mesh tangent plane so finite differences follow the actual surface!
+    r_tan = v("NORMALIZE", v("SUBTRACT", r_obj, v("SCALE", n_obj, v("DOT_PRODUCT", r_obj, n_obj))))
+    u_tan = v("NORMALIZE", v("SUBTRACT", u_obj, v("SCALE", n_obj, v("DOT_PRODUCT", u_obj, n_obj))))
+    eps = 0.0050
+    px = v("ADD", p0, v("SCALE", r_tan, eps))
+    py = v("ADD", p0, v("SCALE", u_tan, eps))
+
+    h0 = None
+    if not use_image:
+        # Clean 3D object-space organic 等高线 (true tangent gradient -> crisp glowing lines!)
+        n_scale = m("MULTIPLY", scale, 1.45)
+        def _height(pt, tag):
+            return g.node("ShaderNodeTexNoise", tag, [
+                ("Vector", v("SCALE", pt, n_scale)),
+                ("Scale", 1.0), ("Detail", 1.8), ("Roughness", 0.38), ("Distortion", 0.30),
+            ], noise_dimensions="3D").outputs["Fac"]
+
+        h0 = _height(p0, "轮廓等高0")
+        hx = _height(px, "轮廓等高X")
+        hy = _height(py, "轮廓等高Y")
+
+        dhx = m("DIVIDE", m("SUBTRACT", hx, h0), eps)
+        dhy = m("DIVIDE", m("SUBTRACT", hy, h0), eps)
+        g_mag = m("MAXIMUM", m("SQRT", m("ADD", m("MULTIPLY", dhx, dhx), m("MULTIPLY", dhy, dhy))), 0.22)
+
+        bands = 11.5
+        w_eff = m("MULTIPLY", g.node("ShaderNodeClamp", "粗细限幅",
+                                     [(0, line_w_in), (1, 0.12), (2, 3.0)], clamp_type="MINMAX").outputs[0], 0.0062)
+        inv_bg = m("DIVIDE", 1.0, m("MULTIPLY", bands, g_mag))
+        w_soft = m("MULTIPLY", w_eff, 0.72)
+
+        def _contour_mask(hv):
+            ph = m("MULTIPLY", hv, bands)
+            d_band = m("ABSOLUTE", m("SUBTRACT", m("FRACT", m("ADD", ph, 0.5)), 0.5))
+            dist = m("MULTIPLY", d_band, inv_bg)
+            sm = g.smoothstep01(m("DIVIDE", m("SUBTRACT", w_eff, dist), w_soft))
+            maj = m("ADD", 0.60, m("MULTIPLY", 0.40, m("POWER", m("COSINE", m("MULTIPLY", hv, 4.0 * math.pi)), 2.0)))
+            return m("MULTIPLY", sm, maj)
+
+        pat = _contour_mask(h0)
+        dmx = m("SUBTRACT", _contour_mask(hx), pat)
+        dmy = m("SUBTRACT", _contour_mask(hy), pat)
+    else:
+        # Clean triplanar box-projected 贴图 in normalized object space (works on Cube, Torus, Suzanne, Text!)
+        sep_n = g.node("ShaderNodeSeparateXYZ", "三向法线", [(0, n_obj)])
+        wx = m("POWER", m("ABSOLUTE", sep_n.outputs["X"]), 4.0)
+        wy = m("POWER", m("ABSOLUTE", sep_n.outputs["Y"]), 4.0)
+        wz = m("POWER", m("ABSOLUTE", sep_n.outputs["Z"]), 4.0)
+        wsum = m("MAXIMUM", m("ADD", m("ADD", wx, wy), wz), 1e-5)
+        wx, wy, wz = m("DIVIDE", wx, wsum), m("DIVIDE", wy, wsum), m("DIVIDE", wz, wsum)
+        uv_scale = m("MULTIPLY", scale, 0.55)
+
+        def _triplanar_eval(pt, tag):
+            sp = g.node("ShaderNodeSeparateXYZ", tag + "P", [(0, v("SCALE", pt, uv_scale))])
+            sx, sy, sz = sp.outputs["X"], sp.outputs["Y"], sp.outputs["Z"]
+            def _sample(u_in, v_in, ptag):
+                uv = g.node("ShaderNodeCombineXYZ", tag + ptag, [
+                    ("X", m("ADD", u_in, 0.5)), ("Y", m("ADD", v_in, 0.5)),
+                ]).outputs["Vector"]
+                tex = g.node("ShaderNodeTexImage", tag + ptag + "T", [("Vector", uv)],
+                             image=surface_image, extension="REPEAT", interpolation="Linear")
+                luma = v("DOT_PRODUCT", tex.outputs["Color"], (0.2126, 0.7152, 0.0722))
+                return m("MULTIPLY", luma, tex.outputs["Alpha"])
+            val = m("ADD", m("ADD", m("MULTIPLY", _sample(sy, sz, "YZ"), wx),
+                                    m("MULTIPLY", _sample(sx, sz, "XZ"), wy)),
+                           m("MULTIPLY", _sample(sx, sy, "XY"), wz))
+            inv_c = g.clamp01(m("MULTIPLY", m("SUBTRACT", 0.98, val), 2.1))
+            return m("ADD", m("MULTIPLY", val, m("SUBTRACT", 1.0, invert_in)), m("MULTIPLY", inv_c, invert_in))
+
+        pat = _triplanar_eval(p0, "轮廓贴图0")
+        dmx = m("SUBTRACT", _triplanar_eval(px, "轮廓贴图X"), pat)
+        dmy = m("SUBTRACT", _triplanar_eval(py, "轮廓贴图Y"), pat)
+        if is_laser:
+            n_scale = m("MULTIPLY", scale, 1.45)
+            h0 = g.node("ShaderNodeTexNoise", "轮廓镭射相位", [
+                ("Vector", v("SCALE", p0, n_scale)),
+                ("Scale", 1.0), ("Detail", 1.6), ("Roughness", 0.38), ("Distortion", 0.25),
+            ], noise_dimensions="3D").outputs["Fac"]
+
+    if is_laser:
+        ndotv = g.clamp01(m("ABSOLUTE", v("DOT_PRODUCT", n_obj, d_obj)))
+        view_drift = m("ADD", m("MULTIPLY", v("DOT_PRODUCT", n_obj, r_obj), 0.45),
+                              m("MULTIPLY", v("DOT_PRODUCT", n_obj, u_obj), 0.35))
+        film_p = m("FRACT", m("ADD", m("MULTIPLY", m("SUBTRACT", 1.0, ndotv), 1.85),
+                              m("ADD", m("MULTIPLY", view_drift, 0.55), m("MULTIPLY", h0, 0.35))))
+        active_col = g.ramp(film_p, [
+            (0.00, (0.04, 0.92, 1.00)),
+            (0.20, (0.52, 0.22, 1.00)),
+            (0.40, (1.00, 0.14, 0.66)),
+            (0.60, (1.00, 0.78, 0.12)),
+            (0.80, (0.12, 1.00, 0.46)),
+            (1.00, (0.04, 0.92, 1.00)),
+        ], "轮廓镭射虹彩")
+        base_gain = 0.58
+    else:
+        active_col = line_col
+        base_gain = 0.28
+
+    bump_cl = g.node("ShaderNodeClamp", "凹凸限幅", [(0, bump_in), (1, -1.0), (2, 1.0)], clamp_type="MINMAX").outputs[0]
+    bevel = m("MULTIPLY", m("ADD", m("MULTIPLY", dmx, -0.68), m("MULTIPLY", dmy, 0.73)),
+              m("MULTIPLY", bump_cl, 1.65))
+    hi_edge = m("MAXIMUM", bevel, 0.0)
+    sh_edge = m("MAXIMUM", m("MULTIPLY", bevel, -1.0), 0.0)
+
+    hi_col = g.mix_vec(0.62, active_col, (1.0, 0.98, 1.0))
+    sh_att = m("SUBTRACT", 1.0, m("MULTIPLY", g.clamp01(m("MULTIPLY", sh_edge, 1.35)), 0.75))
+
+    gate = m("MULTIPLY", cover, m("MAXIMUM", strength, 0.0))
+    ink_em = v("SCALE", active_col, m("MULTIPLY", m("MULTIPLY", pat, base_gain), sh_att))
+    bev_em = v("SCALE", hi_col, m("MULTIPLY", hi_edge, 0.34))
+    out_em = v("SCALE", v("ADD", ink_em, bev_em), gate)
+
+    gate_cl = m("MINIMUM", gate, 1.0)
+    shadow_mult = m("SUBTRACT", 1.0, m("MULTIPLY", m("MULTIPLY", g.clamp01(sh_edge), 0.55), gate_cl))
+
+    g.node("NodeGroupOutput", "轮廓表面输出", [(0, out_em), (1, shadow_mult)])
+    return tree
+
+
+def build_outline_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs=True, crystal=False,
+                         surf_type="NONE", surface_image=None):
+    """Build a scale-invariant silhouette black-hole shader for arbitrary meshes/text,
+    supporting all 6 preset styles (SPLIT / MULTI_RING / ACCRETION / THIN_EDGE / CONCENTRIC / LAYERED)."""
     m, v = g.scalar, g.vector
     is_custom = (scheme_mode == "CUSTOM")
-    if preview:
-        split_arcs = False
-        crystal = False
-        surf_type = "NONE"
-        surface_image = None
     has_surf = (surf_type in ("CONTOUR", "LASER") or (surf_type == "TEXTURE" and surface_image is not None))
 
     geo = g.node("ShaderNodeNewGeometry", "轮廓几何")
@@ -1669,6 +1827,7 @@ def build_outline_shader(g, scheme_mode="SPECTRAL", split_arcs=True, crystal=Fal
     thickness = g.attribute(P.RING_THICKNESS)
     clear = m("POWER", g.attribute(P.CLEAR), 3.0)
     char_local = m("MAXIMUM", g.attribute(P.OUTLINE_SIZE_ATTR), 1e-4)
+    bbox_ctr = g.attribute(P.OUTLINE_CENTER_ATTR, "Vector")
 
     # Scale-invariant world size (average of 3 local axis lengths in world space)
     sx_w = v("LENGTH", g.transform((1.0, 0.0, 0.0), "OBJECT", "WORLD", "VECTOR"))
@@ -1681,34 +1840,36 @@ def build_outline_shader(g, scheme_mode="SPECTRAL", split_arcs=True, crystal=Fal
     i_w = v("NORMALIZE", geo.outputs["Incoming"])
     n_raw = v("NORMALIZE", geo.outputs["Normal"])
 
-    if not preview:
-        # Bevel normal smoothly rounds sharp edges on flat-shaded Cubes & 3D Text while preserving
-        # smooth silhouettes on Suzanne & Torus! Radius scales strictly with object world size.
-        r_bev = m("MINIMUM", m("MAXIMUM", m("MULTIPLY", m("MULTIPLY", char_w, 0.038), t_cl), 1e-4),
-                  m("MULTIPLY", char_w, 0.24))
-        n_bev = v("NORMALIZE", g.node("ShaderNodeBevel", "边缘柔化法线",
-                                      [("Radius", r_bev)], samples=4).outputs["Normal"])
-        n_true = v("NORMALIZE", geo.outputs["True Normal"])
-        ndot_true = m("ABSOLUTE", v("DOT_PRODUCT", n_bev, n_true))
-        crease = g.clamp01(m("MULTIPLY", m("SUBTRACT", 1.0, ndot_true), 4.2))
-        n_use = n_bev
-    else:
-        n_use = n_raw
-        crease = 0.0
+    # Bevel normal smoothly rounds sharp edges on flat-shaded Cubes & 3D Text while preserving
+    # smooth silhouettes on Suzanne & Torus! Radius scales strictly with object world size.
+    bev_scale = 0.024 if style_id == "THIN_EDGE" else (0.052 if style_id == "LAYERED" else 0.038)
+    r_bev = m("MINIMUM", m("MAXIMUM", m("MULTIPLY", m("MULTIPLY", char_w, bev_scale), t_cl), 1e-4),
+              m("MULTIPLY", char_w, 0.24))
+    n_bev = v("NORMALIZE", g.node("ShaderNodeBevel", "边缘柔化法线",
+                                  [("Radius", r_bev)], samples=4).outputs["Normal"])
+    n_true = v("NORMALIZE", geo.outputs["True Normal"])
+    ndot_true = m("ABSOLUTE", v("DOT_PRODUCT", n_bev, n_true))
+    crease = g.clamp01(m("MULTIPLY", m("SUBTRACT", 1.0, ndot_true), 4.2))
+    n_use = n_bev
 
     ndotv = m("ABSOLUTE", v("DOT_PRODUCT", n_use, i_w))
     facing = g.clamp01(m("SUBTRACT", 1.0, ndotv))
-    # Sharpen grazing falloff so oblique flat faces (Cube / 3D Text) stay dark void
-    # while smooth silhouettes (Suzanne / Torus) keep a crisp glowing rim!
-    facing_sharp = m("POWER", facing, 1.45)
-    if not preview:
-        crease_edge = m("POWER", crease, 0.72)
-        rim_t = m("MAXIMUM", facing_sharp, m("MULTIPLY", crease_edge, m("ADD", 0.84, m("MULTIPLY", 0.16, facing))))
-    else:
-        rim_t = facing_sharp
+    # Sharpen grazing falloff so oblique flat faces stay sleek dark void while curved silhouettes glow cleanly
+    facing_pow = 1.65 if style_id == "THIN_EDGE" else (1.38 if style_id in ("LAYERED", "ACCRETION") else 1.45)
+    facing_sharp = m("POWER", facing, facing_pow)
+    crease_edge = m("POWER", crease, 0.72)
+    rim_t = m("MAXIMUM", facing_sharp, m("MULTIPLY", crease_edge, m("ADD", 0.84, m("MULTIPLY", 0.16, facing))))
 
-    # Scale-invariant rim coordinate: rim_u = 0 right at the silhouette outline, 1 deep inside core
-    rim_span = m("MULTIPLY", 0.28, m("POWER", t_cl, 0.65))
+    # Scale-invariant rim coordinate: rim_u = 0 right at the silhouette outline, 1 deep inside dark core
+    span_base = {
+        "SPLIT": 0.28,
+        "MULTI_RING": 0.38,
+        "ACCRETION": 0.44,
+        "THIN_EDGE": 0.18,
+        "CONCENTRIC": 0.40,
+        "LAYERED": 0.54,
+    }.get(style_id, 0.28)
+    rim_span = m("MULTIPLY", span_base, m("POWER", t_cl, 0.65))
     rim_u = g.clamp01(m("DIVIDE", m("SUBTRACT", 1.0, rim_t), m("MAXIMUM", rim_span, 0.04)))
 
     # Silhouette-following colour flow around ANY shape (screen-space angle around object + normal)
@@ -1725,41 +1886,174 @@ def build_outline_shader(g, scheme_mode="SPECTRAL", split_arcs=True, crystal=Fal
     glow_col = g.attribute(P.GLOW_COL_ATTR, "Color") if is_custom else None
     inner_col = g.attribute(P.INNER_COL_ATTR, "Color") if is_custom else None
 
+    # Normalized object-space coordinates for patterns & 3D noise
+    local = g.transform(geo.outputs["Position"], "WORLD", "OBJECT")
+    p_obj = v("SCALE", v("SUBTRACT", local, bbox_ctr), m("DIVIDE", 1.0, char_local))
+
     if is_custom:
-        ang_p = m("MULTIPLY", u_flow, 2.0 * math.pi)
-        w_f = m("ADD", 0.5, m("MULTIPLY", 0.5, m("SINE", ang_p)))
-        rim_flow = g.mix_vec(w_f, main_col, glow_col)
-        core_rgb = hot_core_color(g, main_col, 0.56)
-        lip_rgb = rim_flow
-        halo_rgb = glow_col
         depth = v("ADD", inner_col, (.08, .08, .08))
         vol_base = v("SCALE", inner_col, 0.022)
     else:
-        rim_flow = g.ramp(u_flow, [
-            (0.00, (1.00, 0.03, 0.48)),
-            (0.18, (1.00, 0.28, 0.08)),
-            (0.34, (0.58, 0.12, 1.00)),
-            (0.52, (0.02, 0.88, 1.00)),
-            (0.68, (0.14, 1.00, 0.62)),
-            (0.84, (0.90, 0.06, 0.88)),
-            (1.00, (1.00, 0.03, 0.48)),
-        ], "轮廓流色")
-        core_rgb = g.mix_vec(0.42, rim_flow, (1.0, 0.97, 1.0))
-        lip_rgb = rim_flow
-        halo_rgb = rim_flow
         depth = g.ramp(rim_t, [(0.0, (.46, .19, .31)), (0.7, (.55, .22, .42)), (1.0, (.84, .36, .78))], "轮廓酒紫透射")
         vol_base = g.ramp(rim_t, [(0.0, (.0035, .0009, .0022)), (0.75, (.012, .0024, .010)), (1.0, (.024, .0035, .028))], "轮廓暗核深度")
 
-    # 3-layer glowing rim along the mesh silhouette
-    core_w = g.lobe(rim_u, 0.055, "轮廓炽白芯")
-    lip_w = g.lobe(m("SUBTRACT", rim_u, 0.11), 0.13, "轮廓高饱和边")
-    halo_w = g.ramp(rim_u, [(0.0, 1.0), (0.24, 0.52), (0.58, 0.12), (0.88, 0.015), (1.0, 0.0)], "轮廓内晕")
+    # -----------------------------------------------------------------------
+    # Style-specific silhouette emission (every preset has a distinct look!)
+    # -----------------------------------------------------------------------
+    if style_id == "THIN_EDGE":
+        # 细边: one ultra-crisp razor edge, minimal inner spill, maximum dark void
+        core_w = g.lobe(rim_u, 0.032, "细边炽芯")
+        lip_w = g.lobe(m("SUBTRACT", rim_u, 0.055), 0.070, "细边贴光")
+        if is_custom:
+            c_col = hot_core_color(g, main_col, 0.62)
+            l_col = glow_col
+        else:
+            c_col = (1.0, 0.96, 1.0)
+            l_col = g.ramp(u_flow, [
+                (0.00, (1.00, 0.16, 0.62)), (0.38, (0.58, 0.22, 1.00)),
+                (0.68, (0.08, 0.88, 1.00)), (1.00, (1.00, 0.16, 0.62)),
+            ], "细边光谱")
+        rim_em = v("ADD", v("SCALE", c_col, m("MULTIPLY", 19.0, core_w)),
+                          v("SCALE", l_col, m("MULTIPLY", 4.6, lip_w)))
+        core_mask = core_w
 
-    rim_em = v("SCALE", core_rgb, m("MULTIPLY", 18.5, core_w))
-    rim_em = v("ADD", rim_em, v("SCALE", lip_rgb, m("MULTIPLY", 11.0, lip_w)))
-    rim_em = v("ADD", rim_em, v("SCALE", halo_rgb, m("MULTIPLY", 3.4, halo_w)))
+    elif style_id == "MULTI_RING":
+        # 多重细环: 3 distinct separated rim lines weaving around the silhouette + vivid violet/custom aura
+        w1 = m("ADD", 0.025, m("MULTIPLY", 0.014, m("SINE", m("MULTIPLY", theta_f, 2.0))))
+        w2 = m("ADD", 0.215, m("MULTIPLY", 0.036, m("SINE", m("ADD", m("MULTIPLY", theta_f, 2.0), 1.4))))
+        w3 = m("ADD", 0.425, m("MULTIPLY", 0.045, m("COSINE", m("ADD", m("MULTIPLY", theta_f, 3.0), 0.5))))
+        r1 = g.lobe(m("SUBTRACT", rim_u, w1), 0.034, "多重细环1")
+        r2 = g.lobe(m("SUBTRACT", rim_u, w2), 0.030, "多重细环2")
+        r3 = g.lobe(m("SUBTRACT", rim_u, w3), 0.026, "多重细环3")
+        aura = g.ramp(rim_u, [(0.0, 1.0), (0.30, 0.55), (0.68, 0.15), (1.0, 0.0)], "多重环柔光")
+        if is_custom:
+            c1 = hot_core_color(g, main_col, 0.65)
+            c2 = main_col
+            c3 = g.mix_vec(0.45, main_col, glow_col)
+            a_col = glow_col
+        else:
+            c1 = (0.82, 0.96, 1.00)
+            c2 = (1.00, 0.24, 0.72)
+            c3 = (0.20, 0.64, 1.00)
+            a_col = (0.62, 0.16, 1.00)
+        rim_em = v("SCALE", c1, m("MULTIPLY", 17.5, r1))
+        rim_em = v("ADD", rim_em, v("SCALE", c2, m("MULTIPLY", 13.5, r2)))
+        rim_em = v("ADD", rim_em, v("SCALE", c3, m("MULTIPLY", 9.8, r3)))
+        rim_em = v("ADD", rim_em, v("SCALE", a_col, m("MULTIPLY", 3.6, aura)))
+        core_mask = m("MAXIMUM", r1, m("MULTIPLY", r2, 0.6))
 
-    # Optional 分色细弧-style parallel flowing secondary arc along the outline
+    elif style_id == "ACCRETION":
+        # 吸积光带: crisp photon edge + clean dark moat + warm striated orbital plasma ribbon
+        photon = g.lobe(m("SUBTRACT", rim_u, 0.022), 0.028, "轮廓光子内环")
+        u_band = g.clamp01(m("DIVIDE", m("SUBTRACT", rim_u, 0.17), 0.72))
+        drift = g.node("ShaderNodeTexNoise", "吸积流束", [
+            ("Vector", v("SCALE", p_obj, 2.2)), ("Scale", 1.0), ("Detail", 1.5),
+        ], noise_dimensions="3D").outputs["Fac"]
+        stripes_a = m("ADD", 0.5, m("MULTIPLY", 0.5, m("SINE", m("ADD", m("MULTIPLY", u_band, 22.0), m("MULTIPLY", drift, 7.5)))))
+        stripes_b = m("ADD", 0.5, m("MULTIPLY", 0.5, m("SINE", m("ADD", m("MULTIPLY", u_band, 44.0), m("MULTIPLY", drift, 12.0)))))
+        ribbons = g.ramp(stripes_a, [(0.25, 0.0), (0.62, 0.55), (0.88, 1.0)], "吸积主丝")
+        threads = g.ramp(stripes_b, [(0.52, 0.0), (0.78, 0.65), (0.94, 1.0)], "吸积亮丝")
+        env = g.ramp(u_band, [(0.0, 0.0), (0.08, 0.85), (0.28, 1.0), (0.72, 0.45), (1.0, 0.0)], "吸积带包络")
+        bed = g.ramp(u_band, [(0.0, 0.0), (0.14, 0.60), (0.45, 0.72), (0.85, 0.18), (1.0, 0.0)], "吸积底辉")
+        if is_custom:
+            p_col = hot_core_color(g, main_col, 0.72)
+            hi_col = hot_core_color(g, main_col, 0.48)
+            mid_col = main_col
+            lo_col = glow_col
+        else:
+            p_col = (1.00, 0.94, 0.86)
+            hi_col = (1.00, 0.84, 0.44)
+            mid_col = (1.00, 0.46, 0.12)
+            lo_col = (0.86, 0.18, 0.04)
+        rim_em = v("SCALE", p_col, m("MULTIPLY", 16.5, photon))
+        band_em = v("ADD", v("SCALE", hi_col, m("MULTIPLY", threads, 9.5)),
+                           v("SCALE", mid_col, m("MULTIPLY", ribbons, 5.2)))
+        rim_em = v("ADD", rim_em, v("SCALE", band_em, env))
+        rim_em = v("ADD", rim_em, v("SCALE", lo_col, m("MULTIPLY", bed, 2.8)))
+        core_mask = photon
+
+    elif style_id == "CONCENTRIC":
+        # 同心虹环: pale silvery rim + shimmering thin-film iridescent fringe + soft pale secondary ring
+        c_edge = g.lobe(m("SUBTRACT", rim_u, 0.025), 0.036, "同心银白边")
+        fringe = g.lobe(m("SUBTRACT", rim_u, 0.17), 0.115, "同心虹彩带")
+        sec_r = g.lobe(m("SUBTRACT", rim_u, 0.48), 0.055, "同心次环")
+        soft_h = g.ramp(rim_u, [(0.0, 0.85), (0.28, 0.42), (0.70, 0.12), (1.0, 0.0)], "同心柔雾")
+        p_iris = m("FRACT", m("ADD", m("MULTIPLY", rim_u, 2.6), m("MULTIPLY", u_flow, 1.0)))
+        if is_custom:
+            e_col = hot_core_color(g, main_col, 0.74)
+            f_col = g.mix_vec(m("ADD", 0.5, m("MULTIPLY", 0.5, m("SINE", m("MULTIPLY", p_iris, 2.0 * math.pi)))),
+                              main_col, glow_col)
+            s_col = g.mix_vec(0.45, main_col, (0.94, 0.96, 1.0))
+        else:
+            e_col = (0.96, 0.95, 0.92)
+            f_col = g.ramp(p_iris, [
+                (0.00, (0.58, 0.96, 1.00)),
+                (0.26, (0.76, 0.68, 1.00)),
+                (0.52, (1.00, 0.64, 0.82)),
+                (0.76, (1.00, 0.88, 0.56)),
+                (1.00, (0.58, 0.96, 1.00)),
+            ], "同心薄膜虹彩")
+            s_col = (0.86, 0.90, 0.98)
+        rim_em = v("SCALE", e_col, m("MULTIPLY", 15.5, c_edge))
+        rim_em = v("ADD", rim_em, v("SCALE", f_col, m("MULTIPLY", 6.8, fringe)))
+        rim_em = v("ADD", rim_em, v("SCALE", s_col, m("ADD", m("MULTIPLY", 4.8, sec_r), m("MULTIPLY", 1.8, soft_h))))
+        core_mask = c_edge
+
+    elif style_id == "LAYERED":
+        # 层叠光晕: wider lush multi-layer rim glow (blue-white -> pink -> deep crimson red) + brushed texture
+        brush = g.node("ShaderNodeTexNoise", "层叠刷纹", [
+            ("Vector", v("SCALE", p_obj, 2.8)), ("Scale", 1.0), ("Detail", 1.6),
+        ], noise_dimensions="3D").outputs["Fac"]
+        b_mod = m("ADD", 0.72, m("MULTIPLY", brush, 0.56))
+        l_core = g.lobe(m("SUBTRACT", rim_u, 0.025), 0.055, "层叠蓝白芯")
+        l_pink = g.lobe(m("SUBTRACT", rim_u, 0.22), 0.165, "层叠粉红中层")
+        l_red = g.ramp(rim_u, [(0.0, 0.75), (0.28, 0.95), (0.62, 0.42), (0.92, 0.06), (1.0, 0.0)], "层叠深红外晕")
+        if is_custom:
+            c_hi = hot_core_color(g, main_col, 0.70)
+            c_mid = main_col
+            c_lo = glow_col
+        else:
+            c_hi = (0.84, 0.94, 1.00)
+            c_mid = (1.00, 0.34, 0.62)
+            c_lo = (0.92, 0.06, 0.14)
+        rim_em = v("SCALE", c_hi, m("MULTIPLY", 16.5, l_core))
+        rim_em = v("ADD", rim_em, v("SCALE", c_mid, m("MULTIPLY", m("MULTIPLY", 7.8, l_pink), b_mod)))
+        rim_em = v("ADD", rim_em, v("SCALE", c_lo, m("MULTIPLY", m("MULTIPLY", 3.4, l_red), b_mod)))
+        core_mask = l_core
+
+    else:
+        # SPLIT (分色光环 / 能源穹顶): vivid flowing spectral/custom rim + crisp core
+        if is_custom:
+            ang_p = m("MULTIPLY", u_flow, 2.0 * math.pi)
+            w_f = m("ADD", 0.5, m("MULTIPLY", 0.5, m("SINE", ang_p)))
+            rim_flow = g.mix_vec(w_f, main_col, glow_col)
+            core_rgb = hot_core_color(g, main_col, 0.56)
+            lip_rgb = rim_flow
+            halo_rgb = glow_col
+        else:
+            rim_flow = g.ramp(u_flow, [
+                (0.00, (1.00, 0.03, 0.48)),
+                (0.18, (1.00, 0.28, 0.08)),
+                (0.34, (0.58, 0.12, 1.00)),
+                (0.52, (0.02, 0.88, 1.00)),
+                (0.68, (0.14, 1.00, 0.62)),
+                (0.84, (0.90, 0.06, 0.88)),
+                (1.00, (1.00, 0.03, 0.48)),
+            ], "轮廓流色")
+            core_rgb = g.mix_vec(0.42, rim_flow, (1.0, 0.97, 1.0))
+            lip_rgb = rim_flow
+            halo_rgb = rim_flow
+
+        core_w = g.lobe(rim_u, 0.055, "轮廓炽白芯")
+        lip_w = g.lobe(m("SUBTRACT", rim_u, 0.11), 0.13, "轮廓高饱和边")
+        halo_w = g.ramp(rim_u, [(0.0, 1.0), (0.24, 0.52), (0.58, 0.12), (0.88, 0.015), (1.0, 0.0)], "轮廓内晕")
+
+        rim_em = v("SCALE", core_rgb, m("MULTIPLY", 18.5, core_w))
+        rim_em = v("ADD", rim_em, v("SCALE", lip_rgb, m("MULTIPLY", 11.0, lip_w)))
+        rim_em = v("ADD", rim_em, v("SCALE", halo_rgb, m("MULTIPLY", 3.4, halo_w)))
+        core_mask = core_w
+
+    # Optional 分色细弧 parallel flowing secondary arc along the outline (compatible with all styles!)
     if split_arcs:
         off_arc = m("ADD", 0.34, m("MULTIPLY", 0.10, m("SINE", m("ADD", m("MULTIPLY", theta_f, 2.0), 0.7))))
         arc_lobe = g.lobe(m("SUBTRACT", rim_u, off_arc), 0.048, "轮廓分色细弧")
@@ -1779,24 +2073,21 @@ def build_outline_shader(g, scheme_mode="SPECTRAL", split_arcs=True, crystal=Fal
             ], "轮廓虹彩细弧")
         rim_em = v("ADD", rim_em, v("SCALE", arc_c, m("MULTIPLY", 7.2, arc_lobe)))
 
-    # Scale-invariant object-space coordinates for 晶体面 & 表面效果
+    # Clean scale-invariant object-space 晶体面 & 表面效果 (等高线 / 贴图 / 镭射)
     cryst_em = None
     trans_mod = None
     surf_em = None
     surf_sh = None
     if crystal or has_surf:
-        local = g.transform(geo.outputs["Position"], "WORLD", "OBJECT")
-        surf_pos = v("SCALE", local, m("DIVIDE", 1.0, char_local))
-        surf_dir = v("NORMALIZE", v("ADD", v("SCALE", surf_pos, 0.75), v("SCALE", g.transform(n_raw, "WORLD", "OBJECT", "VECTOR"), 0.25)))
-        b_fake = m("MULTIPLY", rim_t, 0.96)
-        cover_in = g.clamp01(m("SUBTRACT", 1.0, m("MULTIPLY", core_w, 0.8)))
+        n_obj = v("NORMALIZE", g.transform(n_raw, "WORLD", "OBJECT", "VECTOR"))
+        cover_in = g.clamp01(m("SUBTRACT", 1.0, m("MULTIPLY", core_mask, 0.85)))
 
         if crystal:
-            cryst_inputs = [("球面方向", surf_dir), ("b", b_fake), ("遮罩", cover_in), ("亮度", brightness)]
+            cryst_inputs = [("物体坐标", p_obj), ("物体法线", n_obj), ("遮罩", cover_in), ("亮度", brightness)]
             if is_custom:
                 cryst_inputs += [("主色", main_col), ("辉光色", glow_col), ("内部色", inner_col)]
             cryst_grp = g.node("ShaderNodeGroup", "轮廓晶体面", cryst_inputs,
-                               node_tree=shared_crystal_facets_group(scheme_mode))
+                               node_tree=shared_outline_crystal_group(scheme_mode))
             cryst_em = cryst_grp.outputs["晶面发光"]
             trans_mod = cryst_grp.outputs["透射调制"]
 
@@ -1811,15 +2102,16 @@ def build_outline_shader(g, scheme_mode="SPECTRAL", split_arcs=True, crystal=Fal
             u_obj = v("NORMALIZE", g.transform(ray_up, "WORLD", "OBJECT", "VECTOR"))
             d_obj = v("NORMALIZE", g.transform(i_w, "WORLD", "OBJECT", "VECTOR"))
             surf_grp = g.node("ShaderNodeGroup", "轮廓表面效果", [
-                ("球面方向", surf_pos), ("右向物体", r_obj), ("上向物体", u_obj), ("视线物体", d_obj),
-                ("b", b_fake), ("遮罩", cover_in),
+                ("物体坐标", p_obj), ("物体法线", n_obj),
+                ("右向物体", r_obj), ("上向物体", u_obj), ("视线物体", d_obj),
+                ("遮罩", cover_in),
                 ("强度", g.attribute(P.SURF_STRENGTH_ATTR)),
                 ("线条颜色", g.attribute(P.SURF_COLOR_ATTR, "Color")),
                 ("线条粗细", g.attribute(P.SURF_WIDTH_ATTR)),
                 ("大小", g.attribute(P.SURF_SCALE_ATTR)),
                 ("凹凸", g.attribute(P.SURF_BUMP_ATTR)),
                 ("反相", g.attribute(P.SURF_INVERT_ATTR)),
-            ], node_tree=shared_surface_fx_group(surf_type, surface_image))
+            ], node_tree=shared_outline_surface_fx_group(surf_type, surface_image))
             surf_em = surf_grp.outputs["表面发光"]
             surf_sh = surf_grp.outputs["暗部压深"]
 
@@ -1852,23 +2144,17 @@ def build_outline_shader(g, scheme_mode="SPECTRAL", split_arcs=True, crystal=Fal
     return g.shader("MixShader", "只绘可见正面", skip, front_sh, trans_clear)
 
 
-def shared_outline_material(scheme_mode="SPECTRAL", split_arcs=True, crystal=False,
-                            surf_type="NONE", surface_image=None, preview=False):
+def shared_outline_material(style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs=True, crystal=False,
+                            surf_type="NONE", surface_image=None):
     """Return cached lean outline-mode black-hole material for arbitrary meshes/text."""
-    if preview:
-        eff_arcs = False
-        eff_cryst = False
-        eff_surf = "NONE"
-        img_key = ""
-    else:
-        eff_arcs = bool(split_arcs)
-        eff_cryst = bool(crystal)
-        eff_surf = surf_type if (surf_type in ("CONTOUR", "LASER") or (surf_type == "TEXTURE" and surface_image is not None)) else "NONE"
-        img_key = surface_image.name if (surface_image is not None and eff_surf in ("TEXTURE", "LASER")) else ""
+    eff_arcs = bool(split_arcs)
+    eff_cryst = bool(crystal)
+    eff_surf = surf_type if (surf_type in ("CONTOUR", "LASER") or (surf_type == "TEXTURE" and surface_image is not None)) else "NONE"
+    img_key = surface_image.name if (surface_image is not None and eff_surf in ("TEXTURE", "LASER")) else ""
 
     key_str = "|".join([
         "OUTLINE",
-        "VP" if preview else "FULL",
+        style_id,
         scheme_mode,
         "A1" if eff_arcs else "A0",
         "C1" if eff_cryst else "C0",
@@ -1876,13 +2162,12 @@ def shared_outline_material(scheme_mode="SPECTRAL", split_arcs=True, crystal=Fal
     ])
     for mat in bpy.data.materials:
         if mat.library is None and mat.get(P.MATERIAL_KEY_TAG) == key_str:
-            if not preview and surface_image is not None and eff_surf in ("TEXTURE", "LASER"):
-                shared_surface_fx_group(eff_surf, surface_image)
+            if surface_image is not None and eff_surf in ("TEXTURE", "LASER"):
+                shared_outline_surface_fx_group(eff_surf, surface_image)
             return mat
 
+    style_label = P.STYLE_LABELS.get(style_id, style_id)
     flags = []
-    if preview:
-        flags.append("预览")
     if scheme_mode == "CUSTOM":
         flags.append("自选")
     if eff_arcs:
@@ -1892,18 +2177,19 @@ def shared_outline_material(scheme_mode="SPECTRAL", split_arcs=True, crystal=Fal
     if eff_surf != "NONE":
         flags.append(eff_surf)
     suffix = ("·" + "+".join(flags)) if flags else ""
-    label = f"黑洞 · 轮廓{suffix} 0.7.3"
+    label = f"黑洞 · 轮廓 · {style_label}{suffix} 0.7.4"
 
     tree = bpy.data.node_groups.new(label, "ShaderNodeTree")
     tree.interface.new_socket(name="表面", in_out="OUTPUT", socket_type="NodeSocketShader")
     g = Graph(tree)
     g.node("NodeGroupOutput", "表面", [(0, build_outline_shader(
-        g, scheme_mode=scheme_mode, split_arcs=eff_arcs, crystal=eff_cryst,
-        surf_type=eff_surf, surface_image=surface_image, preview=preview,
+        g, style_id=style_id, scheme_mode=scheme_mode, split_arcs=eff_arcs, crystal=eff_cryst,
+        surf_type=eff_surf, surface_image=surface_image,
     ))])
 
     mat = bpy.data.materials.new(label)
     mat[P.MATERIAL_TAG] = "outline"
+    mat[P.MATERIAL_STYLE_TAG] = style_id
     mat[P.MATERIAL_KEY_TAG] = key_str
     mat.use_nodes = True
     mat.cycles.emission_sampling = "NONE"

@@ -1,4 +1,4 @@
-"""Optional static/animated FX child objects for 黑洞能源 0.7.3:
+"""Optional static/animated FX child objects for 黑洞能源 0.7.4:
 体积雾, 闪光微尘, 碎石, 逸散粒子 — with 视口预览 (Is Viewport),
 分布方式 (环绕一圈 3D / 面向相机), and organic randomness + 随机种子."""
 import math
@@ -52,7 +52,7 @@ def _vec_close(a, b, eps=1e-5):
 # ---------------------------------------------------------------------------
 
 def shared_haze_material():
-    label = "黑洞 · 体积雾 0.7.3"
+    label = "黑洞 · 体积雾 0.7.4"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "haze":
         return original
@@ -514,7 +514,7 @@ def _build_spiral_points(tree, count, angle_sock, r_min, r_max, power_r, swirl_t
 # ---------------------------------------------------------------------------
 
 def shared_sparkles_material():
-    label = "黑洞 · 闪光微尘材质 0.7.3"
+    label = "黑洞 · 闪光微尘材质 0.7.4"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "sparkles":
         return original
@@ -547,7 +547,7 @@ def shared_sparkles_material():
 
 def shared_sparkles_gn(animated=False, layout_mode="AROUND"):
     ltag = "相机" if layout_mode == "CAMERA" else "环绕"
-    label = f"黑洞 · 闪光微尘 · {'动画' if animated else '静态'}·{ltag} 0.7.3"
+    label = f"黑洞 · 闪光微尘 · {'动画' if animated else '静态'}·{ltag} 0.7.4"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -558,7 +558,7 @@ def shared_sparkles_gn(animated=False, layout_mode="AROUND"):
     time_sock = tree.interface.new_socket(name="粒子时间", in_out="INPUT", socket_type="NodeSocketFloat")
     time_sock.default_value = P.DEFAULT_PARTICLE_TIME
     vp_sock = tree.interface.new_socket(name="视口预览", in_out="INPUT", socket_type="NodeSocketFloat")
-    vp_sock.default_value = 1.0
+    vp_sock.default_value = 0.0
     seed_sock = tree.interface.new_socket(name="随机种子", in_out="INPUT", socket_type="NodeSocketInt")
     seed_sock.default_value = P.DEFAULT_PARTICLE_SEED
     if layout_mode == "CAMERA":
@@ -625,7 +625,7 @@ def create_sparkles(context, sphere, collection=None):
 # ---------------------------------------------------------------------------
 
 def default_rock_material():
-    label = "黑洞 · 默认碎石 0.7.3"
+    label = "黑洞 · 默认碎石 0.7.4"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "default_rock":
         return original
@@ -693,7 +693,7 @@ def _rock_chunk_proto(tree):
 
 def shared_debris_gn(animated=False, layout_mode="AROUND"):
     ltag = "相机" if layout_mode == "CAMERA" else "环绕"
-    label = f"黑洞 · 碎石 · {'动画' if animated else '静态'}·{ltag} 0.7.3"
+    label = f"黑洞 · 碎石 · {'动画' if animated else '静态'}·{ltag} 0.7.4"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -706,7 +706,7 @@ def shared_debris_gn(animated=False, layout_mode="AROUND"):
     time_sock = tree.interface.new_socket(name="粒子时间", in_out="INPUT", socket_type="NodeSocketFloat")
     time_sock.default_value = P.DEFAULT_PARTICLE_TIME
     vp_sock = tree.interface.new_socket(name="视口预览", in_out="INPUT", socket_type="NodeSocketFloat")
-    vp_sock.default_value = 1.0
+    vp_sock.default_value = 0.0
     seed_sock = tree.interface.new_socket(name="随机种子", in_out="INPUT", socket_type="NodeSocketInt")
     seed_sock.default_value = P.DEFAULT_PARTICLE_SEED
     if layout_mode == "CAMERA":
@@ -975,7 +975,7 @@ def sync_fx_children(sphere, force_full=False, scene=None):
     p_time = float(getattr(sphere, "bh_particle_time", P.DEFAULT_PARTICLE_TIME))
     p_layout = getattr(sphere, "bh_particle_layout", P.DEFAULT_PARTICLE_LAYOUT)
     p_seed = int(getattr(sphere, "bh_particle_seed", P.DEFAULT_PARTICLE_SEED))
-    vp_preview = (not force_full) and bool(getattr(sphere, "bh_viewport_preview", True))
+    vp_preview = (not force_full) and bool(getattr(sphere, "bh_viewport_preview", False))
     vp_val = 1.0 if vp_preview else 0.0
     sc = scene or getattr(bpy.context, "scene", None)
     cam = sc.camera if sc else None
@@ -1051,7 +1051,7 @@ def sync_fx_children(sphere, force_full=False, scene=None):
 # ---------------------------------------------------------------------------
 
 def shared_escape_hole_material():
-    label = "黑洞 · 逸散黑洞粒子材质 0.7.3"
+    label = "黑洞 · 逸散黑洞粒子材质 0.7.4"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "escape_hole":
         return original
@@ -1121,7 +1121,7 @@ def shared_escape_hole_material():
 
 
 def shared_escape_dot_material():
-    label = "黑洞 · 逸散发光粒子材质 0.7.3"
+    label = "黑洞 · 逸散发光粒子材质 0.7.4"
     original = bpy.data.materials.get(label)
     if original and original.library is None and original.get(P.MATERIAL_TAG) == "escape_dot":
         return original
@@ -1260,7 +1260,7 @@ def _build_escape_cloud(tree, count_sock, r_min, r_max, power_r, seed_base,
 
 def shared_escape_gn(animated=False, layout_mode="AROUND"):
     ltag = "相机" if layout_mode == "CAMERA" else "环绕"
-    label = f"黑洞 · 逸散粒子 · {'动画' if animated else '静态'}·{ltag} 0.7.3"
+    label = f"黑洞 · 逸散粒子 · {'动画' if animated else '静态'}·{ltag} 0.7.4"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
@@ -1271,7 +1271,7 @@ def shared_escape_gn(animated=False, layout_mode="AROUND"):
     time_sock = tree.interface.new_socket(name="粒子时间", in_out="INPUT", socket_type="NodeSocketFloat")
     time_sock.default_value = P.DEFAULT_PARTICLE_TIME
     vp_sock = tree.interface.new_socket(name="视口预览", in_out="INPUT", socket_type="NodeSocketFloat")
-    vp_sock.default_value = 1.0
+    vp_sock.default_value = 0.0
     seed_sock = tree.interface.new_socket(name="随机种子", in_out="INPUT", socket_type="NodeSocketInt")
     seed_sock.default_value = P.DEFAULT_PARTICLE_SEED
     if layout_mode == "CAMERA":
