@@ -1,4 +1,4 @@
-"""Constants, enums, deterministic variation hash, and presets for 黑洞能源 0.8.3."""
+"""Constants, enums, deterministic variation hash, and presets for 黑洞能源 0.8.4."""
 import colorsys
 import math
 
@@ -148,9 +148,10 @@ DEFAULT_PARTICLE_LAYOUT = "AROUND"
 DEFAULT_PARTICLE_SEED = 0
 
 PRESETS = [
-    ("ENERGY_DOME", "能源穹顶", "分色光环 + 叠色，经典能源穹顶外观"),
+    ("ENERGY_DOME", "能源穹顶", "分色光环 + 叠色 + 全圆外扩光丝与星空"),
+    ("CLASSIC_DOME", "经典穹顶", "0.8.0 经典能源穹顶：贴球多层分色细弧，无外扩光丝与星空"),
     ("VIOLET_RING", "紫色光圈", "多重细环 + 强紫光 + 体积雾、闪光微尘与碎石"),
-    ("ACCRETION_BAND", "吸积光带", "暖金橙色缠绕吸积光带"),
+    ("ACCRETION_BAND", "吸积光带", "暖铜金色缠绕吸积光带，带暗隙与内侧淡冷弧"),
     ("PURE_THIN", "纯黑细边", "纯黑内核配淡紫细边与微弱照明"),
     ("CONCENTRIC_IRIS", "同心虹环", "同心半透环、薄膜虹彩边与对称眼翼高光"),
     ("LAYERED_HALO", "层叠光晕", "全圆蓝白到粉红深红层叠软光晕"),
@@ -168,6 +169,23 @@ PRESET_DATA = {
         filaments=0.65,
         filament_reach=1.0,
         starfield=0.75,
+        haze=False,
+        sparkles=False,
+        crystal=False,
+        debris=False,
+        light_strength=1.0,
+    ),
+    "CLASSIC_DOME": dict(
+        style="SPLIT",
+        scheme="SPECTRAL",
+        main_color=(1.0, 0.45, 0.80),
+        glow_color=(1.0, 0.12, 0.56),
+        inner_color=(0.48, 0.18, 0.34),
+        split_arcs=True,
+        rainbow_rim=1.0,
+        filaments=0.0,
+        filament_reach=1.0,
+        starfield=0.0,
         haze=False,
         sparkles=False,
         crystal=False,
@@ -195,14 +213,14 @@ PRESET_DATA = {
     "ACCRETION_BAND": dict(
         style="ACCRETION",
         scheme="CUSTOM",
-        main_color=(1.0, 0.72, 0.22),
-        glow_color=(1.0, 0.30, 0.04),
+        main_color=(1.0, 0.66, 0.24),
+        glow_color=(0.98, 0.34, 0.06),
         inner_color=(0.24, 0.08, 0.02),
         split_arcs=False,
-        rainbow_rim=0.30,
+        rainbow_rim=0.0,
         filaments=0.78,
         filament_reach=1.0,
-        starfield=0.20,
+        starfield=0.08,
         haze=False,
         sparkles=False,
         crystal=False,

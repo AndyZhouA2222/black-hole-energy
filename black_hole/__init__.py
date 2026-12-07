@@ -1,15 +1,15 @@
 """Camera-ray emission, single-pass Cycles deflection, per-hole deterministic variation (变化 / 换一个),
 camera-aware disc clearance, smooth noise-free outline halo shells & FX, rainbow rim accent (彩边强度),
-per-seed nebula variation & swappable nebula image (星云图), crisp daylight rim,
+per-seed nebula variation & swappable nebula image (星云图), balanced 360° halo & copper J accretion,
 analytic Newton-projected metaball merging (融合), array/mirror collection instancing (阵列/镜像),
-and collection management for 黑洞能源 0.8.3."""
+and collection management for 黑洞能源 0.8.4."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 8, 3),
+    "version": (0, 8, 4),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
-    "description": "高性能多预设黑洞、每洞星云随机变化与可换星云图、日光锐利彩边、解析融球融合与任意物体轮廓光环、阵列与镜像实例化",
+    "description": "高性能多预设黑洞、贴球分色细弧与全圆均衡光丝、铜金吸积光带、可换星云图、解析融球融合与任意物体轮廓光环",
     "category": "Add Mesh",
 }
 
