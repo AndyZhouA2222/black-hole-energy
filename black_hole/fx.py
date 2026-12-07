@@ -115,16 +115,21 @@ def shared_haze_material():
     bright = g.attribute(P.BRIGHT)
     em_strength = m("MULTIPLY", m("MULTIPLY", field, 1.65), bright)
 
-    # 0.8.2: Pure self-emissive volume + pure absorption (ZERO volume scatter!) so the haze
-    # never picks up scene lighting or washes out into a grey ball in bright daylight.
+    # 0.8.3: Pure self-emissive volume + chroma-selective absorption when 外扩光丝 > 0
+    # (at bh_filaments == 0, stays exact 0.8.2 parameters for 0/0 pixel equality!).
+    fil_h = g.clamp01(g.attribute(P.FILAMENT_ATTR))
+    em_mul = m("SUBTRACT", 1.65, m("MULTIPLY", fil_h, 0.65))
     em_vol = g.node("ShaderNodeEmission", "体积雾自发光", [
         ("Color", glow_col),
-        ("Strength", em_strength),
+        ("Strength", m("MULTIPLY", m("MULTIPLY", field, em_mul), bright)),
     ]).outputs["Emission"]
-    abs_col = g.mix_vec(0.24, glow_col, (0.04, 0.005, 0.14))
+    abs_082 = g.mix_vec(0.24, glow_col, (0.04, 0.005, 0.14))
+    abs_083 = g.mix_vec(0.75, glow_col, (0.08, 0.002, 0.42))
+    abs_col = g.mix_vec(fil_h, abs_082, abs_083)
+    abs_dens_mul = m("ADD", 0.42, m("MULTIPLY", fil_h, 1.80))
     abs_vol = g.node("ShaderNodeVolumeAbsorption", "体积雾日光衬底", [
         ("Color", abs_col),
-        ("Density", m("MULTIPLY", field, .42)),
+        ("Density", m("MULTIPLY", field, abs_dens_mul)),
     ]).outputs["Volume"]
     vol = g.shader("AddShader", "纯自发光体积雾", em_vol, abs_vol)
     lp = g.node("ShaderNodeLightPath", "体积光路")
@@ -1053,6 +1058,10 @@ def sync_fx_children(sphere, force_full=False, scene=None, children_override=Non
             if not _vec_close(child.get(P.VAR_C_ATTR), var_c):
                 child[P.VAR_C_ATTR] = var_c
                 dirty = True
+            fil_v = float(getattr(sphere, "bh_filaments", 0.0))
+            if abs(float(child.get(P.FILAMENT_ATTR, -1.0)) - fil_v) > 1e-5:
+                child[P.FILAMENT_ATTR] = fil_v
+                dirty = True
             if dirty:
                 child.update_tag()
         elif role == "sparkles":
@@ -1798,6 +1807,9 @@ def sync_outline_halo(target_obj, gravity_on=False):
                 halo[k] = val
                 dirty = True
 
+    neb_img = getattr(target_obj, "bh_nebula_image", None)
+    if neb_img is not None and neb_img.name not in bpy.data.images:
+        neb_img = None
     mat = S.shared_outline_halo_material(
         style_id=style_id,
         scheme_mode=getattr(target_obj, "bh_color_scheme", "SPECTRAL"),
@@ -1807,6 +1819,7 @@ def sync_outline_halo(target_obj, gravity_on=False):
         rainbow_on=(float(getattr(target_obj, "bh_rainbow_rim", 0.0)) > 1e-4),
         filament_on=filament_strength > 0.0,
         starfield_on=starfield_strength > 0.0,
+        nebula_image=neb_img,
     )
     dirty |= _set_gn_material(halo, "材质", mat)
     if halo.data:

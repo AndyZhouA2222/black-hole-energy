@@ -1,4 +1,4 @@
-"""Constants, enums, deterministic variation hash, and presets for 黑洞能源 0.8.2."""
+"""Constants, enums, deterministic variation hash, and presets for 黑洞能源 0.8.3."""
 import colorsys
 import math
 

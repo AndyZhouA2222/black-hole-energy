@@ -1,14 +1,15 @@
 """Camera-ray emission, single-pass Cycles deflection, per-hole deterministic variation (变化 / 换一个),
 camera-aware disc clearance, smooth noise-free outline halo shells & FX, rainbow rim accent (彩边强度),
+per-seed nebula variation & swappable nebula image (星云图), crisp daylight rim,
 analytic Newton-projected metaball merging (融合), array/mirror collection instancing (阵列/镜像),
-and collection management for 黑洞能源 0.8.2."""
+and collection management for 黑洞能源 0.8.3."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 8, 2),
+    "version": (0, 8, 3),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
-    "description": "高性能多预设黑洞、丝滑解析融球融合与任意物体轮廓光环、阵列与镜像实例化、彩边强度与集合管理",
+    "description": "高性能多预设黑洞、每洞星云随机变化与可换星云图、日光锐利彩边、解析融球融合与任意物体轮廓光环、阵列与镜像实例化",
     "category": "Add Mesh",
 }
 
@@ -222,6 +223,13 @@ def _sync_common_shader_attrs(obj):
     return dirty
 
 
+def _valid_nebula_image(obj):
+    neb_img = getattr(obj, "bh_nebula_image", None)
+    if neb_img is not None and neb_img.name not in bpy.data.images:
+        return None
+    return neb_img
+
+
 def sync_outline_object(obj, force_full=False):
     """Push RNA properties into an outline-mode arbitrary mesh/text object, its outer halo shell & all FX."""
     if not is_outline_v077(obj):
@@ -234,6 +242,7 @@ def sync_outline_object(obj, force_full=False):
     if surf_img is not None and surf_img.name not in bpy.data.images:
         surf_img = None
     active_img = surf_img if obj.bh_surface_type in ("TEXTURE", "LASER") else None
+    neb_img = _valid_nebula_image(obj)
 
     # Core object surface keeps dark core, crisp edge, surface effects & crystal
     # (outer arcs/halo now live on the shape-driven outer halo shell when style != THIN_EDGE!)
@@ -246,6 +255,7 @@ def sync_outline_object(obj, force_full=False):
         surface_image=active_img,
         use_smooth_attr=GRP.is_merge_group(obj),
         starfield_on=obj.bh_starfield > 0.0,
+        nebula_image=neb_img,
     )
     if obj.material_slots:
         for slot in obj.material_slots:
@@ -290,6 +300,7 @@ def sync_black_hole(obj, force_full=False):
     if surf_img is not None and surf_img.name not in bpy.data.images:
         surf_img = None
     active_img = surf_img if obj.bh_surface_type in ("TEXTURE", "LASER") else None
+    neb_img = _valid_nebula_image(obj)
     gravity_on = float(obj.get(GRAVITY, DEFAULT_GRAVITY)) > 1e-6
     light_on = bool(obj.get(LIGHT, True))
 
@@ -308,6 +319,7 @@ def sync_black_hole(obj, force_full=False):
         inst_var_on=(float(obj.get(P.INSTANCE_VAR_ATTR, 0.0)) > 0.5),
         filament_on=obj.bh_filaments > 0.0,
         starfield_on=obj.bh_starfield > 0.0,
+        nebula_image=neb_img,
     )
     if obj.data:
         mats = obj.data.materials
@@ -404,6 +416,53 @@ def _on_variation_update(obj, context):
     obj.update_tag()
 
 
+def _on_nebula_image_update(obj, context):
+    """Fast datablock-only swap when 星云图 changes (ZERO shader node-tree rebuild!)."""
+    if _APPLYING_PRESET:
+        return
+    if not (is_v080(obj) or is_outline_v080(obj)):
+        return
+    neb_img = _valid_nebula_image(obj)
+    if is_outline_v080(obj):
+        for slot in obj.material_slots:
+            if slot.material is not None:
+                nm = S.swap_nebula_image_on_material(slot.material, neb_img, owner_objs=(obj,))
+                if nm != slot.material:
+                    slot.material = nm
+        if GRP.is_merge_group(obj) and obj.material_slots and obj.material_slots[0].material is not None:
+            FX._set_gn_material(obj, "材质", obj.material_slots[0].material)
+        for ch in obj.children:
+            if ch.get(ROLE) == "outline_halo" and ch.data and len(ch.data.materials) > 0:
+                old_hm = ch.data.materials[0]
+                if old_hm is not None:
+                    new_hm = S.swap_nebula_image_on_material(old_hm, neb_img, owner_objs=(ch,))
+                    if new_hm != old_hm:
+                        ch.data.materials[0] = new_hm
+                        FX._set_gn_material(ch, "材质", new_hm)
+                    ch.update_tag()
+        obj.update_tag()
+        return
+
+    if obj.data and hasattr(obj.data, "materials"):
+        for idx, old_m in enumerate(list(obj.data.materials)):
+            if old_m is not None:
+                new_m = S.swap_nebula_image_on_material(old_m, neb_img, owner_objs=(obj,))
+                if new_m != old_m:
+                    obj.data.materials[idx] = new_m
+    global _SYNCING_GROUPS
+    if not _SYNCING_GROUPS:
+        _SYNCING_GROUPS = True
+        try:
+            sc = getattr(bpy.context, "scene", None)
+            if sc is not None:
+                for ob in list(sc.objects):
+                    if GRP.is_array_or_mirror(ob) and ob.get(P.ARRAY_SOURCE_TAG) == obj.name:
+                        GRP.sync_array_mirror(ob, sync_black_hole, scene=sc)
+        finally:
+            _SYNCING_GROUPS = False
+    obj.update_tag()
+
+
 def _on_param_update(obj, context):
     if _APPLYING_PRESET:
         return
@@ -484,6 +543,7 @@ def _clone_sphere_for_realize(context, src, loc, scl, var_look=False, var_part=F
         sphere.bh_filaments = float(src.bh_filaments)
         sphere.bh_filament_reach = float(src.bh_filament_reach)
         sphere.bh_starfield = float(src.bh_starfield)
+        sphere.bh_nebula_image = src.bh_nebula_image
         sphere.bh_arc_gap_len = float(src.bh_arc_gap_len)
         sphere.bh_arc_gap_pos = float(src.bh_arc_gap_pos)
         sphere.bh_haze = bool(src.bh_haze)
@@ -688,6 +748,7 @@ class BLACKHOLE_OT_add(bpy.types.Operator):
             sphere.bh_filaments = float(d["filaments"])
             sphere.bh_filament_reach = float(d.get("filament_reach", P.DEFAULT_FILAMENT_REACH))
             sphere.bh_starfield = float(d.get("starfield", P.DEFAULT_STARFIELD))
+            sphere.bh_nebula_image = S.load_a_stars_image()
             sphere.bh_arc_gap_len = P.DEFAULT_ARC_GAP_LEN
             sphere.bh_arc_gap_pos = P.DEFAULT_ARC_GAP_POS
             sphere.bh_haze = d["haze"]
@@ -843,6 +904,7 @@ class BLACKHOLE_OT_apply_outline(bpy.types.Operator):
                 obj.bh_filaments = float(P.PRESET_DATA["ENERGY_DOME"]["filaments"])
                 obj.bh_filament_reach = float(P.PRESET_DATA["ENERGY_DOME"].get("filament_reach", P.DEFAULT_FILAMENT_REACH))
                 obj.bh_starfield = float(P.PRESET_DATA["ENERGY_DOME"].get("starfield", P.DEFAULT_STARFIELD))
+                obj.bh_nebula_image = S.load_a_stars_image()
                 obj.bh_arc_gap_len = P.DEFAULT_ARC_GAP_LEN
                 obj.bh_arc_gap_pos = P.DEFAULT_ARC_GAP_POS
                 obj.bh_crystal = False
@@ -1326,6 +1388,10 @@ class BLACKHOLE_PT_style_panel(bpy.types.Panel):
         fil_col.enabled = obj.bh_filaments > 0.0
         fil_col.prop(obj, "bh_filament_reach", text="光丝范围", slider=True)
         layout.prop(obj, "bh_starfield", text="星空", slider=True)
+        neb_split = layout.split(factor=0.34, align=True)
+        neb_split.enabled = (obj.bh_filaments > 0.0) or (obj.bh_starfield > 0.0)
+        neb_split.label(text="星云图")
+        neb_split.template_ID(obj, "bh_nebula_image", open="image.open")
 
         layout.separator()
         layout.prop(obj, "bh_color_scheme", text="配色")
@@ -1428,6 +1494,10 @@ _OBJECT_PROPS = (
     (P.STARFIELD_ATTR, lambda: FloatProperty(
         name="星空", description="在暗核内与光环外沿叠加伪星空星点、弯曲透镜弧纹与星尘散边（0 关闭，变化移动星点）",
         min=0.0, max=1.0, default=P.DEFAULT_STARFIELD, subtype="FACTOR", update=_on_param_update)),
+    ("bh_nebula_image", lambda: PointerProperty(
+        name="星云图",
+        description="外扩星云散边与伪星空使用的星云/星空贴图（支持 PNG/JPG/EXR/HDR，留空自动使用内置星云图，非无缝图自动镜像防接缝，高动态范围图自动柔膝压限防过曝）",
+        type=bpy.types.Image, update=_on_nebula_image_update)),
     ("bh_arc_gap_len", lambda: FloatProperty(
         name="断口长度", description="细弧断开的角度范围（0° 为整圈闭合）",
         min=0.0, max=180.0, default=P.DEFAULT_ARC_GAP_LEN, update=_on_param_update)),
@@ -1556,9 +1626,10 @@ def _on_depsgraph_update(scene, depsgraph):
     - OBJECT / COLLECTION update -> reconcile renamed/duplicated collections, live merge groups & array/mirror offsets."""
     global _RECONCILING_COLS
     mat_upd = depsgraph.id_type_updated("MATERIAL")
+    img_upd = depsgraph.id_type_updated("IMAGE")
     sc_upd = depsgraph.id_type_updated("SCENE")
     obj_upd = depsgraph.id_type_updated("OBJECT") or depsgraph.id_type_updated("COLLECTION")
-    if not mat_upd and not sc_upd and not obj_upd:
+    if not mat_upd and not img_upd and not sc_upd and not obj_upd:
         return
     if obj_upd and not _RECONCILING_COLS:
         _RECONCILING_COLS = True
@@ -1567,12 +1638,15 @@ def _on_depsgraph_update(scene, depsgraph):
             GRP.reconcile_live_groups(scene, sync_black_hole, sync_outline_object)
         finally:
             _RECONCILING_COLS = False
-    if mat_upd or sc_upd:
+    if mat_upd or img_upd or sc_upd:
         for obj in scene.objects:
             if not (is_v077(obj) or is_outline_v077(obj)):
                 continue
             if mat_upd and obj.bh_debris and getattr(obj, "bh_debris_material", None) is None:
                 FX.sync_debris_material(obj)
+            if img_upd and (obj.bh_filaments > 0.0 or obj.bh_starfield > 0.0):
+                if getattr(obj, "bh_nebula_image", None) is None:
+                    _on_nebula_image_update(obj, None)
             if sc_upd:
                 FX.sync_scene_camera_for_hole(obj, scene=scene)
 

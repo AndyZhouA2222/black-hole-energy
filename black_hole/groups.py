@@ -413,6 +413,7 @@ def create_merge_group(context, members, sync_outline_fn):
     grp_obj.bh_filaments = float(first_sphere.bh_filaments)
     grp_obj.bh_filament_reach = float(first_sphere.bh_filament_reach)
     grp_obj.bh_starfield = float(first_sphere.bh_starfield)
+    grp_obj.bh_nebula_image = getattr(first_sphere, "bh_nebula_image", None)
     grp_obj.bh_arc_gap_len = float(first_sphere.bh_arc_gap_len)
     grp_obj.bh_arc_gap_pos = float(first_sphere.bh_arc_gap_pos)
     grp_obj.bh_crystal = bool(first_sphere.bh_crystal)
