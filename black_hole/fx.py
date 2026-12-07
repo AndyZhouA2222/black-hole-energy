@@ -1863,11 +1863,27 @@ def create_outline_haze(context, target_obj, char_r, ctr, collection=None):
     return obj
 
 
+def sync_outline_sampling_values(target_obj, halo=None):
+    if halo is None:
+        halo = next((c for c in target_obj.children if c.get(P.ROLE) == "outline_halo"), None)
+        if halo is None:
+            return
+    dirty = False
+    for key in (P.NEBULA_U, P.NEBULA_V, P.NEBULA_SCALE):
+        val = getattr(target_obj, key)
+        if halo.get(key) != val:
+            halo[key] = val
+            dirty = True
+    if dirty:
+        halo.update_tag()
+
+
 def sync_outline_halo(target_obj, gravity_on=False):
     """Sync the outer halo shell helper's geometry offset, visibility, shader attributes & material."""
     halo = next((c for c in target_obj.children if c.get(P.ROLE) == "outline_halo"), None)
     if halo is None:
         return
+    sync_outline_sampling_values(target_obj, halo)
     style_id = getattr(target_obj, "bh_ring_style", "SPLIT")
     filament_strength = float(getattr(target_obj, "bh_filaments", 0.0))
     filament_reach = float(getattr(target_obj, "bh_filament_reach", P.DEFAULT_FILAMENT_REACH))

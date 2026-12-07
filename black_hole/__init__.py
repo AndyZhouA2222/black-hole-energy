@@ -2,11 +2,11 @@
 camera-aware disc clearance, smooth noise-free outline halo shells & FX, rainbow rim accent (彩边强度),
 per-seed nebula variation & swappable nebula image (星云图), balanced 360° halo & copper J accretion,
 analytic Newton-projected metaball merging (融合), array/mirror collection instancing (阵列/镜像),
-and collection management for 黑洞能源 0.8.6."""
+and collection management for 黑洞能源 0.8.7."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 8, 6),
+    "version": (0, 8, 7),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
     "description": "多预设黑洞、贴球分色细弧、全圆光丝、融球融合、物体消散与任意物体轮廓光环",
@@ -203,6 +203,8 @@ def _set_attr_if_changed(obj, key, val):
 
 def _sync_common_shader_attrs(obj):
     dirty = False
+    for key in P.SHADER_VALUE_PROPS:
+        dirty |= _set_attr_if_changed(obj, key, getattr(obj, key))
     dirty |= _set_attr_if_changed(obj, P.SCHEME_ATTR, P.SCHEME_TO_INDEX.get(obj.bh_color_scheme, 0.0))
     mc = obj.bh_main_color
     gc = obj.bh_glow_color
@@ -253,6 +255,7 @@ def sync_outline_object(obj, force_full=False):
         scheme_mode=obj.bh_color_scheme,
         split_arcs=(bool(obj.bh_split_arcs) and obj.bh_ring_style == "THIN_EDGE"),
         crystal=bool(obj.bh_crystal),
+        crystal_images=S.crystal_images_for_object(obj),
         surf_type=obj.bh_surface_type,
         surface_image=active_img,
         use_smooth_attr=GRP.is_merge_group(obj),
@@ -456,6 +459,20 @@ def _on_param_update(obj, context):
         sync_black_hole(obj)
 
 
+def _on_shader_value_update(obj, context):
+    if _APPLYING_PRESET or not (is_v080(obj) or is_outline_v080(obj)):
+        return
+    for key in P.SHADER_VALUE_PROPS:
+        _set_attr_if_changed(obj, key, getattr(obj, key))
+    obj.update_tag()
+    if is_outline_v080(obj):
+        FX.sync_outline_sampling_values(obj)
+    elif not _SYNCING_GROUPS:
+        scene = getattr(context, "scene", None)
+        if scene:
+            GRP.sync_source_sampling_values(obj, scene)
+
+
 def _on_merge_update(obj, context):
     if _APPLYING_PRESET:
         return
@@ -526,6 +543,8 @@ def _clone_sphere_for_realize(context, src, loc, scl, var_look=False, var_part=F
         sphere.bh_filament_reach = float(src.bh_filament_reach)
         sphere.bh_starfield = float(src.bh_starfield)
         sphere.bh_nebula_image = src.bh_nebula_image
+        for key in P.SHADER_VALUE_PROPS + P.CRYSTAL_IMAGES:
+            setattr(sphere, key, getattr(src, key))
         sphere.bh_arc_gap_len = float(src.bh_arc_gap_len)
         sphere.bh_arc_gap_pos = float(src.bh_arc_gap_pos)
         sphere.bh_haze = bool(src.bh_haze)
@@ -1512,10 +1531,16 @@ class BLACKHOLE_PT_style_panel(bpy.types.Panel):
         fil_col.enabled = obj.bh_filaments > 0.0
         fil_col.prop(obj, "bh_filament_reach", text="光丝范围", slider=True)
         layout.prop(obj, "bh_starfield", text="星空", slider=True)
-        neb_split = layout.split(factor=0.34, align=True)
-        neb_split.enabled = (obj.bh_filaments > 0.0) or (obj.bh_starfield > 0.0)
+        nebula = layout.column(align=True)
+        nebula.enabled = (obj.bh_filaments > 0.0) or (obj.bh_starfield > 0.0)
+        neb_split = nebula.split(factor=0.34, align=True)
         neb_split.label(text="星云图")
         neb_split.template_ID(obj, "bh_nebula_image", open="image.open")
+        row = nebula.row(align=True)
+        row.prop(obj, P.NEBULA_U, slider=True)
+        row.prop(obj, P.NEBULA_V, slider=True)
+        nebula.prop(obj, P.NEBULA_SCALE)
+        layout.prop(obj, P.STAR_POINTS, slider=True)
 
         layout.separator()
         layout.prop(obj, "bh_color_scheme", text="配色")
@@ -1552,6 +1577,14 @@ class BLACKHOLE_PT_style_panel(bpy.types.Panel):
 
         layout.separator()
         layout.prop(obj, "bh_crystal", text="晶体面")
+        if obj.bh_crystal:
+            crystal = layout.column(align=True)
+            for key in P.CRYSTAL_IMAGES:
+                row = crystal.split(factor=0.34, align=True)
+                row.label(text=obj.bl_rna.properties[key].name)
+                row.template_ID(obj, key, open="image.open")
+            crystal.prop(obj, P.CRYSTAL_SCALE)
+            crystal.prop(obj, P.CRYSTAL_RELIEF, slider=True)
 
         fx_col = layout.column()
         fx_col.prop(obj, "bh_haze", text="体积雾")
@@ -1629,6 +1662,18 @@ _OBJECT_PROPS = (
         name="星云图",
         description="外扩星云散边与伪星空使用的星云/星空贴图（支持 PNG/JPG/EXR/HDR，留空自动使用内置星云图，非无缝图自动镜像防接缝，高动态范围图自动柔膝压限防过曝）",
         type=bpy.types.Image, update=_on_nebula_image_update)),
+    (P.NEBULA_U, lambda: FloatProperty(
+        name="星云位置 U", description="沿光环移动星云图", min=-1.0, max=1.0,
+        default=0.0, update=_on_shader_value_update)),
+    (P.NEBULA_V, lambda: FloatProperty(
+        name="星云位置 V", description="径向或纵向移动星云图", min=-1.0, max=1.0,
+        default=0.0, update=_on_shader_value_update)),
+    (P.NEBULA_SCALE, lambda: FloatProperty(
+        name="星云缩放", description="星云图取样缩放，值越大图案越密",
+        min=0.25, max=8.0, default=1.0, update=_on_shader_value_update)),
+    (P.STAR_POINTS, lambda: FloatProperty(
+        name="星点", description="独立于星云图，在光环和暗核添加程序星点",
+        min=0.0, max=1.0, default=0.0, subtype="FACTOR", update=_on_shader_value_update)),
     ("bh_arc_gap_len", lambda: FloatProperty(
         name="断口长度", description="细弧断开的角度范围（0° 为整圈闭合）",
         min=0.0, max=180.0, default=P.DEFAULT_ARC_GAP_LEN, update=_on_param_update)),
@@ -1652,6 +1697,21 @@ _OBJECT_PROPS = (
         name="闪光微尘", default=False, update=_on_param_update)),
     ("bh_crystal", lambda: BoolProperty(
         name="晶体面", default=False, update=_on_param_update)),
+    ("bh_crystal_alpha", lambda: PointerProperty(
+        name="晶体 Alpha", description="灰度或透明度遮罩，白色显示晶体",
+        type=bpy.types.Image, update=_on_param_update)),
+    ("bh_crystal_normal", lambda: PointerProperty(
+        name="晶体法线", description="切线空间 +Y 法线贴图，使用 Non-Color",
+        type=bpy.types.Image, update=_on_param_update)),
+    ("bh_crystal_height", lambda: PointerProperty(
+        name="晶体置换", description="灰度高度贴图，通过凹凸隆起晶体面",
+        type=bpy.types.Image, update=_on_param_update)),
+    (P.CRYSTAL_SCALE, lambda: FloatProperty(
+        name="晶体缩放", description="值越大晶面和贴图越密",
+        min=0.25, max=8.0, default=1.0, update=_on_shader_value_update)),
+    (P.CRYSTAL_RELIEF, lambda: FloatProperty(
+        name="隆起强度", description="调节晶面凸起和棱边受光",
+        min=0.0, max=1.0, default=0.0, subtype="FACTOR", update=_on_shader_value_update)),
     ("bh_debris", lambda: BoolProperty(
         name="碎石", default=False, update=_on_param_update)),
     ("bh_debris_material", lambda: PointerProperty(
@@ -1762,6 +1822,12 @@ def _reconcile_scene(scene, updates=()):
     try:
         COL.reconcile_collections(scene, rebuild_helpers_fn=_attach_sphere_helpers)
         owners = [obj for obj in scene.objects if is_v080(obj) or is_outline_v080(obj)]
+        if "RESTORE" in updates:
+            for owner in owners:
+                if any(slot.material and slot.material.get(P.MATERIAL_TAG)
+                       and "|087" not in slot.material.get(P.MATERIAL_KEY_TAG, "")
+                       for slot in owner.material_slots):
+                    sync_black_hole(owner)
         for owner in owners:
             if is_v080(owner):
                 col = COL.get_owned_collection(scene, owner)
@@ -1831,7 +1897,7 @@ def _on_restore(_):
     _PENDING_SCENES.clear()
     for scene in bpy.data.scenes:
         if COL.find_root_collection(scene):
-            _queue_scene_update(scene, {"SCENE"})
+            _queue_scene_update(scene, {"SCENE", "RESTORE"})
 
 
 def _queue_initial_update():
