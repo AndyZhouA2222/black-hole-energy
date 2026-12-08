@@ -2,11 +2,11 @@
 camera-aware disc clearance, smooth noise-free outline halo shells & FX, rainbow rim accent (彩边强度),
 per-seed nebula variation & swappable nebula image (星云图), balanced 360° halo & copper J accretion,
 analytic metaball merging with shape-following outer optics (融合), array/mirror copies (阵列/镜像),
-and collection management for 黑洞能源 0.8.13."""
+and collection management for 黑洞能源 0.8.14."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 8, 13),
+    "version": (0, 8, 14),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
     "description": "多预设黑洞、贴球分色细弧、全圆光丝、融球融合、物体消散与任意物体轮廓光环",
@@ -15,6 +15,7 @@ bl_info = {
 
 import importlib
 import json
+import math
 import random
 import bmesh
 import bpy
@@ -263,6 +264,7 @@ def sync_outline_object(obj, force_full=False):
         split_arcs=(bool(obj.bh_split_arcs) and obj.bh_ring_style == "THIN_EDGE"),
         crystal=bool(obj.bh_crystal),
         crystal_images=S.crystal_images_for_object(obj),
+        crystal_flow=obj.bh_crystal_flow,
         surf_type=obj.bh_surface_type,
         surface_image=active_img,
         use_smooth_attr=GRP.is_merge_group(obj),
@@ -1610,11 +1612,17 @@ class BLACKHOLE_PT_style_panel(bpy.types.Panel):
             crystal.prop(obj, P.CRYSTAL_SCALE)
             crystal.prop(obj, P.CRYSTAL_RELIEF, slider=True)
             crystal.prop(obj, P.CRYSTAL_COVERAGE, slider=True)
+            flow = obj.bh_crystal_flow
             placement = crystal.row(align=True)
-            placement.enabled = 0.0 < obj.bh_crystal_coverage < 1.0
+            placement.enabled = 0.0 < obj.bh_crystal_coverage < 1.0 or flow != "CRAWL"
             placement.prop(obj, P.CRYSTAL_DIRECTION)
             motion = layout.column(align=True)
-            motion.prop(obj, P.CRYSTAL_ACTIVITY, slider=True)
+            motion.prop(obj, P.CRYSTAL_FLOW)
+            motion.prop(obj, P.CRYSTAL_SPEED)
+            if flow in {"SLIDE", "WATER"}:
+                motion.prop(obj, P.CRYSTAL_FLOW_ANGLE)
+            if flow in {"CRAWL", "WATER"}:
+                motion.prop(obj, P.CRYSTAL_ACTIVITY, slider=True)
             motion.prop(obj, P.CRYSTAL_ANIM)
             time = motion.row(align=True)
             time.enabled = not obj.bh_crystal_anim
@@ -1756,6 +1764,14 @@ _OBJECT_PROPS = (
     (P.CRYSTAL_ACTIVITY, lambda: FloatProperty(
         name="活性", description="控制纹理流动、边缘起伏和细微隆起的幅度",
         min=0.0, max=1.0, default=0.0, subtype="FACTOR", update=_on_shader_value_update)),
+    (P.CRYSTAL_FLOW, lambda: EnumProperty(
+        name="流动方式", items=P.CRYSTAL_FLOW_MODES, default=P.DEFAULT_CRYSTAL_FLOW, update=_on_param_update)),
+    (P.CRYSTAL_SPEED, lambda: FloatProperty(
+        name="流动速度", description="速度为 0 时保持静止，负值反向",
+        min=-4.0, max=4.0, soft_min=-2.0, soft_max=2.0, default=1.0, update=_on_shader_value_update)),
+    (P.CRYSTAL_FLOW_ANGLE, lambda: FloatProperty(
+        name="流动方向", description="以晶体所在面为基准，调整滑移或水波的方向",
+        min=-math.pi, max=math.pi, default=0.0, subtype="ANGLE", update=_on_shader_value_update)),
     (P.CRYSTAL_ANIM, lambda: BoolProperty(
         name="晶体动画", description="开启后晶体跟随时间轴播放",
         default=False, update=_on_shader_value_update)),
