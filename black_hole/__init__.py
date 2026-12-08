@@ -2,11 +2,11 @@
 camera-aware disc clearance, smooth noise-free outline halo shells & FX, rainbow rim accent (彩边强度),
 per-seed nebula variation & swappable nebula image (星云图), balanced 360° halo & copper J accretion,
 analytic metaball merging with shape-following outer optics (融合), array/mirror copies (阵列/镜像),
-and collection management for 黑洞能源 0.8.16."""
+and collection management for 黑洞能源 0.8.17."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 8, 16),
+    "version": (0, 8, 17),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
     "description": "多预设黑洞、贴球分色细弧、全圆光丝、融球融合、物体消散与任意物体轮廓光环",
@@ -258,7 +258,8 @@ def sync_outline_object(obj, force_full=False):
 
     # Core object surface keeps dark core, crisp edge, surface effects & crystal
     # (outer arcs/halo now live on the shape-driven outer halo shell when style != THIN_EDGE!)
-    mat = S.shared_outline_material(
+    is_merge = GRP.is_merge_group(obj)
+    material_settings = dict(
         style_id=obj.bh_ring_style,
         scheme_mode=obj.bh_color_scheme,
         split_arcs=(bool(obj.bh_split_arcs) and obj.bh_ring_style == "THIN_EDGE"),
@@ -267,10 +268,11 @@ def sync_outline_object(obj, force_full=False):
         crystal_flow=S.crystal_flow_for_object(obj),
         surf_type=obj.bh_surface_type,
         surface_image=active_img,
-        use_smooth_attr=GRP.is_merge_group(obj),
+        use_smooth_attr=is_merge,
         starfield_on=obj.bh_starfield > 0.0,
         nebula_image=neb_img,
     )
+    mat = S.shared_outline_material(**material_settings)
     if obj.material_slots:
         for slot in obj.material_slots:
             if slot.link != "OBJECT":
@@ -285,8 +287,13 @@ def sync_outline_object(obj, force_full=False):
         obj.material_slots[0].material = mat
         dirty = True
 
-    if GRP.is_merge_group(obj):
+    if is_merge:
         dirty |= FX._set_gn_material(obj, "材质", mat)
+        preview = ()
+        if obj.bh_viewport_preview and GRP.merge_active(obj):
+            material_settings.update(crystal_flow="STATIC_FLAT", starfield_on=False, preview=True)
+            preview = (S.shared_outline_material(**material_settings),)
+        FX.sync_viewport_materials(obj, preview)
     COL.remember_outline_material(COL.get_owned_collection(bpy.context.scene, obj), mat)
 
     S.sync_light_colors(obj)
@@ -302,8 +309,7 @@ def sync_outline_object(obj, force_full=False):
 
 
 def sync_black_hole(obj, force_full=False):
-    """Push RNA property values into Cycles attributes, 2-slot lean materials, and child FX.
-    Core material is always full quality; 视口预览 only hides fog & lowers particle density in viewport."""
+    """Sync full materials and optional viewport overrides with the object's FX settings."""
     if is_outline_v074(obj):
         sync_outline_object(obj, force_full=force_full)
         return
@@ -334,6 +340,8 @@ def sync_black_hole(obj, force_full=False):
             if mats[1] != mat_con:
                 mats[1] = mat_con
                 dirty = True
+    preview = S.sphere_materials_for_object(obj, preview=True) if obj.bh_viewport_preview else ()
+    FX.sync_viewport_materials(obj, preview)
 
     S.sync_light_colors(obj)
     FX.sync_fx_children(obj, force_full=force_full)
@@ -1107,6 +1115,33 @@ class BLACKHOLE_OT_freeze_crystal(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class BLACKHOLE_OT_full_viewport(bpy.types.Operator):
+    bl_idname = "blackhole.full_viewport"
+    bl_label = "完整预览"
+    bl_description = "在视口查看完整特效，最终渲染始终使用完整质量"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        obj = _viewport_quality_owner(context.active_object, context.scene)
+        return is_v080(obj) or is_outline_v080(obj)
+
+    def execute(self, context):
+        _viewport_quality_owner(context.active_object, context.scene).bh_viewport_preview = False
+        return {"FINISHED"}
+
+
+def _viewport_quality_owner(obj, scene):
+    ctrl = ctrl_for(obj)
+    if ctrl is not None:
+        return GRP.get_source_sphere(ctrl, scene)
+    controller = DIS.controller_for(obj)
+    if controller is not None:
+        cache = DIS.cache_for(controller)
+        return cache.get(DIS.TARGET) if cache else None
+    return sphere_for(obj)
+
+
 class BLACKHOLE_OT_merge_selected(bpy.types.Operator):
     bl_idname = "blackhole.merge_selected"
     bl_label = "融合选中黑洞"
@@ -1399,7 +1434,13 @@ class BLACKHOLE_OT_remove_dissolve(bpy.types.Operator):
         return {"FINISHED"}
 
 
-def _draw_dissolve(layout, controller):
+def _draw_viewport_quality(layout, owner):
+    row = layout.row(align=True)
+    row.prop(owner, "bh_viewport_preview", text="轻量视口", toggle=True)
+    row.operator("blackhole.full_viewport", depress=not owner.bh_viewport_preview)
+
+
+def _draw_dissolve(layout, controller, active=False):
     box = layout.box()
     cache = DIS.cache_for(controller)
     source = cache.get(DIS.SOURCE) if cache else None
@@ -1407,6 +1448,8 @@ def _draw_dissolve(layout, controller):
         box.label(text=source.name, icon="MESH_DATA")
     box.prop(controller, "bh_dissolve_progress", slider=True)
     box.prop(controller, "bh_dissolve_size")
+    if active and cache and (owner := cache.get(DIS.TARGET)):
+        _draw_viewport_quality(box, owner)
     box.operator("blackhole.remove_dissolve", icon="X").controller_name = controller.name
 
 
@@ -1425,7 +1468,7 @@ class BLACKHOLE_PT_panel(bpy.types.Panel):
         dissolves = DIS.controllers_for(obj, context.scene)
         active_dissolve = DIS.controller_for(context.active_object)
         if active_dissolve:
-            _draw_dissolve(layout, active_dissolve)
+            _draw_dissolve(layout, active_dissolve, active=True)
         if obj and not is_outline_v073(obj):
             row_top.operator("blackhole.delete_black_hole", text="", icon="TRASH")
             layout.operator("blackhole.bind_dissolve", icon="MOD_EXPLODE")
@@ -1478,6 +1521,9 @@ class BLACKHOLE_PT_panel(bpy.types.Panel):
             box.separator()
             box.prop(ctrl, "bh_inst_var_look", text="外观各不同")
             box.prop(ctrl, "bh_inst_var_particles", text="粒子各不同")
+            quality_owner = GRP.get_source_sphere(ctrl, context.scene)
+            if quality_owner is not None:
+                _draw_viewport_quality(box, quality_owner)
 
             row_act = box.row(align=True)
             row_act.operator("blackhole.realize_array_mirror", text="实化")
@@ -1528,7 +1574,7 @@ class BLACKHOLE_PT_panel(bpy.types.Panel):
             if is_v077(obj) or outline:
                 if not is_merge:
                     layout.prop(obj, "bh_illuminate_ui", text="照亮周围")
-                layout.prop(obj, "bh_viewport_preview", text="视口预览")
+                _draw_viewport_quality(layout, obj)
             else:
                 layout.prop(obj, f'["{LIGHT}"]', text="照亮周围")
 
@@ -1686,8 +1732,8 @@ _OBJECT_PROPS = (
         name="照亮周围", description="向周围物体投射辉光与接触光",
         get=_get_light_ui, set=_set_light_ui)),
     ("bh_viewport_preview", lambda: BoolProperty(
-        name="视口预览",
-        description="在视口中临时隐藏体积雾并降低粒子/碎石数量（核心外观、细弧、表面效果与晶体面完全保留），最终渲染自动保持完整画质",
+        name="轻量视口",
+        description="视口保留暗核、主环和基础纹理，简化光丝和晶体，暂停重型外效。完整预览可查看全部效果",
         default=False, update=_on_param_update)),
     ("bh_preset", lambda: EnumProperty(
         name="预设", items=P.PRESETS, default="ENERGY_DOME", update=_on_preset_update)),
@@ -1877,6 +1923,7 @@ _CLASSES = (
     BLACKHOLE_OT_organize_collections,
     BLACKHOLE_OT_freeze_particles,
     BLACKHOLE_OT_freeze_crystal,
+    BLACKHOLE_OT_full_viewport,
     BLACKHOLE_OT_merge_selected,
     BLACKHOLE_OT_split_merge_group,
     BLACKHOLE_OT_create_array,
@@ -1903,7 +1950,7 @@ def _reconcile_scene(scene, updates=()):
         owners = [obj for obj in scene.objects if is_v080(obj) or is_outline_v080(obj)]
         if "RESTORE" in updates:
             for owner in owners:
-                if any(S.material_needs_refresh(slot.material) for slot in owner.material_slots):
+                if owner.bh_viewport_preview or any(S.material_needs_refresh(slot.material) for slot in owner.material_slots):
                     sync_black_hole(owner)
         for owner in owners:
             if is_v080(owner):

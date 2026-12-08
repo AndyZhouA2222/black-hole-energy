@@ -1006,11 +1006,89 @@ def _gn_socket_id(mod, name):
     return None
 
 
+def _preview_material_group(slotted):
+    label = "黑洞 · 轻量视口材质 · 双壳" if slotted else "黑洞 · 轻量视口材质 · 单壳"
+    tree = bpy.data.node_groups.get(label)
+    if tree and tree.bl_idname == "GeometryNodeTree":
+        return tree
+    tree = bpy.data.node_groups.new(label, "GeometryNodeTree")
+    tree.interface.new_socket(name="Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    for index in range(2 if slotted else 1):
+        tree.interface.new_socket(name=f"轻量 {index}", in_out="INPUT", socket_type="NodeSocketMaterial")
+    tree.interface.new_socket(name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    inputs = tree.nodes.new("NodeGroupInput").outputs
+    geometry = inputs["Geometry"]
+    material_index = tree.nodes.new("GeometryNodeInputMaterialIndex").outputs[0] if slotted else None
+    for index in reversed(range(2 if slotted else 1)):
+        assign = tree.nodes.new("GeometryNodeSetMaterial")
+        tree.links.new(geometry, assign.inputs["Geometry"])
+        tree.links.new(inputs[f"轻量 {index}"], assign.inputs["Material"])
+        if material_index is not None:
+            test = "GREATER_THAN" if index == 1 else "LESS_THAN"
+            tree.links.new(_gn_math(tree, test, material_index, .5), assign.inputs["Selection"])
+        geometry = assign.outputs["Geometry"]
+    tree.links.new(geometry, tree.nodes.new("NodeGroupOutput").inputs["Geometry"])
+    return tree
+
+
+def sync_viewport_materials(obj, preview=()):
+    """Assign cheaper materials on plugin meshes through a viewport-only modifier."""
+    mod = obj.modifiers.get(P.VIEWPORT_MODIFIER)
+    if not preview:
+        if mod and mod.show_viewport:
+            mod.show_viewport = False
+        return
+    if mod is None:
+        mod = obj.modifiers.new(P.VIEWPORT_MODIFIER, "NODES")
+        mod.show_render = False
+        mod.show_in_editmode = False
+    tree = _preview_material_group(len(preview) == 2)
+    if mod.node_group != tree:
+        mod.node_group = tree
+    if mod.show_render:
+        mod.show_render = False
+    if not mod.show_viewport:
+        mod.show_viewport = True
+    dirty = False
+    for index, material in enumerate(preview):
+        socket = _gn_socket_id(mod, f"轻量 {index}")
+        if mod.get(socket) != material:
+            mod[socket] = material
+            dirty = True
+    if dirty:
+        obj.update_tag()
+
+
+def _sync_lighting_preview(child, owner, role, preview_owner=None):
+    if role == "lens" and child.get(P.MERGE_SUPPRESSED_FX):
+        return
+    curve = child.animation_data.drivers.find("hide_viewport") if child.animation_data else None
+    expression = "g <= 0 or low" if role == "lens" else "not enabled or low"
+    if preview_owner is None:
+        preview_owner = owner
+        low = curve.driver.variables.get("low") if curve else None
+        assigned = low.targets[0].id if low else None
+        if assigned and assigned.get(P.MERGE_GROUP_TAG) and child.parent.hide_render:
+            preview_owner = assigned
+    if curve:
+        variables = curve.driver.variables
+        if (curve.driver.expression == expression and len(variables) == 2 and
+                variables[0].targets[0].id == owner and variables[1].targets[0].id == preview_owner):
+            return
+        child.driver_remove("hide_viewport")
+    if role == "lens":
+        S.drive(child, "hide_viewport", owner, expression, g=f'["{P.GRAVITY}"]', low="bh_viewport_preview")
+    else:
+        S.drive(child, "hide_viewport", owner, expression, enabled=f'["{P.LIGHT}"]', low="bh_viewport_preview")
+    curve = child.animation_data.drivers.find("hide_viewport")
+    curve.driver.variables["low"].targets[0].id = preview_owner
+
+
 def _swap_gn_group(child, target_ng, sphere):
     """Swap modifier node group ONLY when changed, preserving/re-syncing socket values."""
     changed = False
     for mod in child.modifiers:
-        if mod.type != "NODES" or (mod.node_group and mod.node_group.get(P.MERGE_FIELD)):
+        if mod.type != "NODES" or mod.name == P.VIEWPORT_MODIFIER or (mod.node_group and mod.node_group.get(P.MERGE_FIELD)):
             continue
         if mod.node_group != target_ng:
             mod.node_group = target_ng
@@ -1285,7 +1363,7 @@ def _set_fx_enabled(child, enabled, hide_viewport_override=None):
         child.hide_render = hide_r
         changed = True
     for mod in child.modifiers:
-        if mod.type == "NODES":
+        if mod.type == "NODES" and mod.name != P.VIEWPORT_MODIFIER:
             if mod.show_viewport != (not hide_v):
                 mod.show_viewport = (not hide_v)
                 changed = True
@@ -1323,7 +1401,9 @@ def sync_fx_children(sphere, force_full=False, scene=None, children_override=Non
     targets = children_override if children_override is not None else sphere.children
     for child in targets:
         role = child.get(P.ROLE)
-        if role == "haze":
+        if role in {"lens", "light", "outline_light"}:
+            _sync_lighting_preview(child, sphere, role)
+        elif role == "haze":
             dirty = _set_fx_enabled(child, haze_on, hide_viewport_override=(not haze_on) or vp_preview)
             if not _vec_close(child.get(P.GLOW_COL_ATTR), gc):
                 child[P.GLOW_COL_ATTR] = gc
@@ -1778,18 +1858,20 @@ def shared_outline_halo_gn():
     """Live uniform-mesh smooth Minkowski-SDF offset shell (0.8.0):
     Adaptivity=0 + Position Blur(8) + Smoothed Normal Attribute (bh_smooth_n, Blur 10)
     + Convexity / Outer-Silhouette Mask (bh_convex) so outer rings stay glass-smooth and inner holes stay dark."""
-    label = "黑洞 · 轮廓光环壳 · 几何 0.8.0"
+    label = "黑洞 · 轮廓光环壳 · 几何 0.8.17"
     ng = bpy.data.node_groups.get(label)
     if ng and ng.type == "GEOMETRY":
         return ng
 
     tree = bpy.data.node_groups.new(label, "GeometryNodeTree")
+    tree[P.VIEWPORT_GEOMETRY] = True
     tree.interface.new_socket(name="Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
     tree.interface.new_socket(name="目标物体", in_out="INPUT", socket_type="NodeSocketObject")
     off_s = tree.interface.new_socket(name="外扩距离", in_out="INPUT", socket_type="NodeSocketFloat")
     off_s.default_value = 0.40
     vox_s = tree.interface.new_socket(name="体素精度", in_out="INPUT", socket_type="NodeSocketFloat")
     vox_s.default_value = 32.0
+    tree.interface.new_socket(name="轻量视口", in_out="INPUT", socket_type="NodeSocketFloat")
     rad_s = tree.interface.new_socket(name="特征半径", in_out="INPUT", socket_type="NodeSocketFloat")
     rad_s.default_value = 0.80
     ctr_s = tree.interface.new_socket(name="包围中心", in_out="INPUT", socket_type="NodeSocketVector")
@@ -1830,7 +1912,9 @@ def shared_outline_halo_gn():
     p2v = tree.nodes.new("GeometryNodePointsToVolume")
     p2v.resolution_mode = "VOXEL_AMOUNT"
     tree.links.new(m2p.outputs["Points"], p2v.inputs["Points"])
-    tree.links.new(gin.outputs["体素精度"], p2v.inputs["Voxel Amount"])
+    light = _gn_math(tree, "MULTIPLY", tree.nodes.new("GeometryNodeIsViewport").outputs[0], gin.outputs["轻量视口"])
+    resolution = _gn_math(tree, "MULTIPLY", gin.outputs["体素精度"], _gn_math(tree, "ADD", 1.0, _gn_math(tree, "MULTIPLY", light, -0.30)))
+    tree.links.new(resolution, p2v.inputs["Voxel Amount"])
     tree.links.new(_gn_math(tree, "MAXIMUM", gin.outputs["外扩距离"], 0.02), p2v.inputs["Radius"])
 
     # Adaptivity = 0.0 eliminates long stretched adaptive triangles that caused normal wobble!
@@ -2026,6 +2110,7 @@ def sync_outline_halo(target_obj, gravity_on=False):
     halo = next((c for c in target_obj.children if c.get(P.ROLE) == "outline_halo"), None)
     if halo is None:
         return
+    low = target_obj.bh_viewport_preview
     sync_outline_sampling_values(target_obj, halo)
     style_id = getattr(target_obj, "bh_ring_style", "SPLIT")
     filament_strength = float(getattr(target_obj, "bh_filaments", 0.0))
@@ -2064,11 +2149,16 @@ def sync_outline_halo(target_obj, gravity_on=False):
         dirty |= _sync_gn_float(halo, "融合程度", float(getattr(target_obj, "bh_merge_amount", 0.45)))
         dirty |= _sync_gn_float(halo, "外扩距离", round(offset_val, 4))
     else:
+        geometry = next((mod for mod in halo.modifiers if mod.type == "NODES" and mod.name != P.VIEWPORT_MODIFIER), None)
+        if geometry is not None and (not geometry.node_group or not geometry.node_group.get(P.VIEWPORT_GEOMETRY)):
+            geometry.node_group = shared_outline_halo_gn()
+            dirty = True
         dirty |= _set_gn_object(halo, "目标物体", target_obj)
         dirty |= _sync_gn_float(halo, "外扩距离", round(offset_val, 4))
         dirty |= _sync_gn_float(halo, "体素精度", 32.0)
         dirty |= _sync_gn_float(halo, "特征半径", char_r)
         dirty |= _sync_gn_vec(halo, "包围中心", ctr)
+    dirty |= _sync_gn_float(halo, "轻量视口", float(low))
 
     # Sync object attributes read by build_outline_halo_shader
     attr_pairs = [
@@ -2103,7 +2193,7 @@ def sync_outline_halo(target_obj, gravity_on=False):
                 halo[k] = val
                 dirty = True
 
-    mat = S.shared_outline_halo_material(
+    material_settings = dict(
         style_id=style_id,
         scheme_mode=getattr(target_obj, "bh_color_scheme", "SPECTRAL"),
         split_arcs=bool(getattr(target_obj, "bh_split_arcs", False)),
@@ -2113,6 +2203,9 @@ def sync_outline_halo(target_obj, gravity_on=False):
         filament_on=filament_strength > 0.0,
         merge_count=merge_count,
     )
+    mat = S.shared_outline_halo_material(**material_settings)
+    preview = (S.shared_outline_halo_material(**material_settings, preview=True),) if low else ()
+    sync_viewport_materials(halo, preview)
     dirty |= _set_gn_material(halo, "材质", mat)
     if halo.data:
         if len(halo.data.materials) == 0:

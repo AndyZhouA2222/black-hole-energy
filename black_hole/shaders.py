@@ -719,7 +719,7 @@ def _eval_rainbow_fringe(g, d_rad, u_ang, strength, width=1.0, label="彩虹描�
     ], node_tree=shared_rainbow_fringe_group()).outputs["虹边发光"]
 
 
-def filament_emission(g, style_id, ctx, root, reach, *, is_outline=False):
+def filament_emission(g, style_id, ctx, root, reach, *, is_outline=False, preview=False):
     """Procedural outer filaments and their daylight backing."""
     m, v = g.scalar, g.vector
     b = ctx["b"]
@@ -809,7 +809,7 @@ def filament_emission(g, style_id, ctx, root, reach, *, is_outline=False):
     fil_str = ctx["filament_strength"]
 
     r_j_in = m("SUBTRACT", 1.0, r_band)
-    if is_outline and style_id == "CONCENTRIC":
+    if preview or (is_outline and style_id == "CONCENTRIC"):
         # Analytic spiral filament wave for wide CONCENTRIC outline halo (zero 3D noise -> keeps Torus < 285 ms!)
         sp_ph = m("ADD", m("MULTIPLY", r_band, 26.0), m("MULTIPLY", theta, 2.0))
         sp_w1 = m("POWER", m("ADD", 0.5, m("MULTIPLY", 0.5, m("SINE", sp_ph))), 3.0)
@@ -2151,9 +2151,8 @@ def build_core_shader(g, style_id, scheme_mode="SPECTRAL", shell_role="CARRIER",
                       split_arcs=False, arc_gap_on=False, crystal=False, surf_type="NONE", surface_image=None,
                       disturb="NONE", gravity_on=True, light_on=False, rainbow_on=False, inst_var_on=False,
                       filament_on=False, starfield_on=False, nebula_image=None, crystal_images=(),
-                      crystal_flow=P.DEFAULT_CRYSTAL_FLOW):
-    """Build a lean, feature-pruned ShaderNodeTree for a single shell ('CARRIER' or 'CONTACT').
-    Identical in viewport and final render (视口预览 only hides fog and lowers particle counts)."""
+                      crystal_flow=P.DEFAULT_CRYSTAL_FLOW, preview=False):
+    """Build the full or lightweight shader for a CARRIER or CONTACT shell."""
     m, v = g.scalar, g.vector
     is_custom = (scheme_mode == "CUSTOM")
     is_carrier = (shell_role == "CARRIER")
@@ -2338,7 +2337,7 @@ def build_core_shader(g, style_id, scheme_mode="SPECTRAL", shell_role="CARRIER",
     if filament_on and is_carrier:
         root = 1.008 if style_id == "ACCRETION" else (1.16 if style_id == "MULTI_RING" else base_r)
         reach = 0.76 if style_id == "ACCRETION" else (0.74 if style_id == "MULTI_RING" else 0.60)
-        fil_em, fil_alpha, fil_tint_col = filament_emission(g, style_id, ctx, root, reach)
+        fil_em, fil_alpha, fil_tint_col = filament_emission(g, style_id, ctx, root, reach, preview=preview)
         combined = v("ADD", combined, fil_em)
         # Let 分色细弧 locally darken bright daylight skies behind each thin arc so arcs POP in daylight too!
         if arc_em_for_backing is not None and fil_tint_col is not None:
@@ -2410,8 +2409,9 @@ def build_core_shader(g, style_id, scheme_mode="SPECTRAL", shell_role="CARRIER",
         ], node_tree=shared_surface_fx_group(surf_type, surface_image))
         surf_em = surf_grp.outputs["表面发光"]
         surf_sh = surf_grp.outputs["暗部压深"]
-        bump_vec = v("ADD", v("SCALE", ray_right, surf_grp.outputs["微扰X"]),
-                            v("SCALE", ray_up, surf_grp.outputs["微扰Y"]))
+        if not preview:
+            bump_vec = v("ADD", v("SCALE", ray_right, surf_grp.outputs["微扰X"]),
+                                v("SCALE", ray_up, surf_grp.outputs["微扰Y"]))
 
     if trans_mod is not None and surf_sh is not None:
         depth = v("SCALE", depth, m("MULTIPLY", trans_mod, surf_sh))
@@ -2610,7 +2610,7 @@ def sync_light_colors(sphere):
 def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_on, crystal,
                          surf_type, surface_image, disturb, gravity_on, light_on, rainbow_on=False,
                          inst_var_on=False, filament_on=False, starfield_on=False, nebula_image=None,
-                         crystal_images=(), crystal_flow=P.DEFAULT_CRYSTAL_FLOW):
+                         crystal_images=(), crystal_flow=P.DEFAULT_CRYSTAL_FLOW, preview=False):
     # Normalize unused flags so cache hits are maximized!
     eff_arcs = bool(split_arcs)
     eff_gap = bool(split_arcs and arc_gap_on)
@@ -2637,6 +2637,8 @@ def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_
     ])
     if eff_cryst:
         key_str += f"|{CRYSTAL_MATERIAL_REVISION}|{crystal_flow}"
+    if preview:
+        key_str += "|VIEWPORT0817"
     if eff_filament:
         key_str += "|FILAMENT084"
     if eff_stars:
@@ -2678,7 +2680,7 @@ def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_
         flags.append("接触光")
     suffix = ("·" + "+".join(flags)) if flags else ""
     version = "0.8.7"
-    label = f"黑洞 · {style_label} · {shell_tag}{suffix} {version}"
+    label = f"黑洞 · {style_label} · {shell_tag}{suffix} {version}" + (" · 轻量视口" if preview else "")
 
     tree = bpy.data.node_groups.new(label, "ShaderNodeTree")
     tree.interface.new_socket(name="表面", in_out="OUTPUT", socket_type="NodeSocketShader")
@@ -2689,7 +2691,7 @@ def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_
         surface_image=surface_image, disturb=eff_dist,
         gravity_on=gravity_on, light_on=eff_light, rainbow_on=eff_rb, inst_var_on=eff_iv,
         filament_on=eff_filament, starfield_on=eff_stars, nebula_image=neb_img,
-        crystal_images=crystal_images, crystal_flow=crystal_flow,
+        crystal_images=crystal_images, crystal_flow=crystal_flow, preview=preview,
     ))])
 
     mat = bpy.data.materials.new(label)
@@ -2709,17 +2711,18 @@ def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_
     return mat
 
 
-def sphere_materials_for_object(obj, varied=False):
+def sphere_materials_for_object(obj, varied=False, preview=False):
     surface_image = obj.bh_surface_image if obj.bh_surface_type in ("TEXTURE", "LASER") else None
+    crystal_images = crystal_images_for_object(obj)
     return shared_core_materials(
         style_id=obj.bh_ring_style, scheme_mode=obj.bh_color_scheme,
         split_arcs=obj.bh_split_arcs, arc_gap_on=obj.bh_arc_gap_len > 1e-4,
         crystal=obj.bh_crystal, surf_type=obj.bh_surface_type, surface_image=surface_image,
-        crystal_images=crystal_images_for_object(obj), crystal_flow=crystal_flow_for_object(obj),
-        disturb=obj.bh_disturbance, gravity_on=float(obj.get(P.GRAVITY, P.DEFAULT_GRAVITY)) > 1e-6,
-        light_on=bool(obj.get(P.LIGHT, True)), rainbow_on=obj.bh_rainbow_rim > 1e-4,
+        crystal_images=crystal_images, crystal_flow="STATIC_FLAT" if preview else crystal_flow_for_object(obj),
+        disturb=obj.bh_disturbance, gravity_on=not preview and float(obj.get(P.GRAVITY, P.DEFAULT_GRAVITY)) > 1e-6,
+        light_on=not preview and bool(obj.get(P.LIGHT, True)), rainbow_on=obj.bh_rainbow_rim > 1e-4,
         inst_var_on=varied, filament_on=obj.bh_filaments > 0.0,
-        starfield_on=obj.bh_starfield > 0.0, nebula_image=obj.bh_nebula_image,
+        starfield_on=not preview and obj.bh_starfield > 0.0, nebula_image=obj.bh_nebula_image, preview=preview,
     )
 
 
@@ -2727,18 +2730,19 @@ def shared_core_materials(style_id, scheme_mode="SPECTRAL", split_arcs=False, ar
                           crystal=False, surf_type="NONE", surface_image=None, disturb="NONE",
                           gravity_on=True, light_on=False, rainbow_on=False, inst_var_on=False,
                           filament_on=False, starfield_on=False, nebula_image=None, crystal_images=(),
-                          crystal_flow=P.DEFAULT_CRYSTAL_FLOW):
+                          crystal_flow=P.DEFAULT_CRYSTAL_FLOW, preview=False):
     """Return (mat_carrier_slot0, mat_contact_slot1) for the 2-shell core mesh."""
     mat_car = _make_shell_material(
         style_id, scheme_mode, "CARRIER", split_arcs, arc_gap_on, crystal,
         surf_type, surface_image, disturb, gravity_on, False, rainbow_on=rainbow_on, inst_var_on=inst_var_on,
         filament_on=filament_on, starfield_on=starfield_on, nebula_image=nebula_image,
-        crystal_images=crystal_images, crystal_flow=crystal_flow,
+        crystal_images=crystal_images, crystal_flow=crystal_flow, preview=preview,
     )
     mat_con = _make_shell_material(
         style_id, scheme_mode, "CONTACT", split_arcs, arc_gap_on, crystal,
         surf_type, surface_image, disturb, gravity_on, light_on, rainbow_on=rainbow_on, inst_var_on=inst_var_on,
-        starfield_on=starfield_on, nebula_image=nebula_image, crystal_images=crystal_images, crystal_flow=crystal_flow,
+        starfield_on=starfield_on, nebula_image=nebula_image, crystal_images=crystal_images,
+        crystal_flow=crystal_flow, preview=preview,
     )
     return mat_car, mat_con
 
@@ -3436,7 +3440,7 @@ def build_outline_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs
 
 def shared_outline_material(style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs=True, crystal=False,
                             surf_type="NONE", surface_image=None, use_smooth_attr=False, starfield_on=False,
-                            nebula_image=None, crystal_images=(), crystal_flow=P.DEFAULT_CRYSTAL_FLOW):
+                            nebula_image=None, crystal_images=(), crystal_flow=P.DEFAULT_CRYSTAL_FLOW, preview=False):
     """Return cached lean outline-mode black-hole material for arbitrary meshes/text/merge groups."""
     eff_arcs = bool(split_arcs)
     eff_cryst = bool(crystal)
@@ -3457,6 +3461,8 @@ def shared_outline_material(style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs
     ])
     if eff_cryst:
         key_str += f"|{CRYSTAL_MATERIAL_REVISION}|{crystal_flow}"
+    if preview:
+        key_str += "|VIEWPORT0817"
     if eff_stars:
         key_str += f"|STARS084|NEB:{neb_img.name}"
     if eff_sm:
@@ -3485,7 +3491,7 @@ def shared_outline_material(style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs
         flags.append(eff_surf)
     suffix = ("·" + "+".join(flags)) if flags else ""
     version = "0.8.7"
-    label = f"黑洞 · 轮廓 · {style_label}{suffix} {version}"
+    label = f"黑洞 · 轮廓 · {style_label}{suffix} {version}" + (" · 轻量视口" if preview else "")
 
     tree = bpy.data.node_groups.new(label, "ShaderNodeTree")
     tree.interface.new_socket(name="表面", in_out="OUTPUT", socket_type="NodeSocketShader")
@@ -3588,7 +3594,7 @@ def merge_distance(g, count, position, ray=None, projected_only=False):
 
 def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
                               split_arcs=True, arc_gap_on=False, gravity_on=False, rainbow_on=False,
-                              filament_on=False, merge_count=0):
+                              filament_on=False, merge_count=0, preview=False):
     """Additive transparent emission (plus optional gentle gravity refraction) on the outer halo shell."""
     m, v = g.scalar, g.vector
     is_custom = (scheme_mode == "CUSTOM")
@@ -3637,7 +3643,7 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
         in_lo, in_w = 0.52, 0.16
 
     if merge_count:
-        distance = merge_distance(g, merge_count, geo.outputs["Position"], i_w)
+        distance = merge_distance(g, merge_count, geo.outputs["Position"], i_w, projected_only=preview)
         b_eff = m("ADD", 1.0, distance)
         inner_fade = 0.008 if merge_split else 0.024
         in_gate = g.smoothstep01(distance, -0.004, inner_fade)
@@ -3902,7 +3908,7 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
             filament_ctx, filament_root = ctx, root
             reach = 0.36 if style_id == "CONCENTRIC" else max(0.28, min(0.58, 1.0 + 0.90 * b_span - root))
         filament, fil_alpha, fil_tint_col = filament_emission(
-            g, style_id, filament_ctx, filament_root, reach, is_outline=not merge_split,
+            g, style_id, filament_ctx, filament_root, reach, is_outline=not merge_split, preview=preview,
         )
         use_outline_backing = (style_id in ("SPLIT", "ACCRETION", "MULTI_RING")) and (fil_tint_col is not None) and not isinstance(fil_alpha, float)
         if merge_split and split_arc_em is not None and use_outline_backing:
@@ -3941,7 +3947,7 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
 
 def shared_outline_halo_material(style_id="SPLIT", scheme_mode="SPECTRAL",
                                  split_arcs=True, arc_gap_on=False, gravity_on=False, rainbow_on=False,
-                                 filament_on=False, merge_count=0):
+                                 filament_on=False, merge_count=0, preview=False):
     """Return the procedural outer halo shell material for an outline-mode object."""
     filament_only = (bool(filament_on) or bool(merge_count)) and style_id == "THIN_EDGE"
     eff_arcs = bool(split_arcs) and not filament_only
@@ -3959,6 +3965,8 @@ def shared_outline_halo_material(style_id="SPLIT", scheme_mode="SPECTRAL",
         key_str += "|FILAMENT084"
     if merge_count:
         key_str += f"|MERGE0810:{merge_count}"
+    if preview:
+        key_str += "|VIEWPORT0817"
     for mat in bpy.data.materials:
         if mat.library is None and mat.get(P.MATERIAL_KEY_TAG) == key_str:
             return mat
@@ -3977,7 +3985,7 @@ def shared_outline_halo_material(style_id="SPLIT", scheme_mode="SPECTRAL",
         flags.append("外扩光丝")
     suffix = ("·" + "+".join(flags)) if flags else ""
     version = "0.8.7"
-    label = f"黑洞 · 轮廓外壳 · {style_label}{suffix} {version}"
+    label = f"黑洞 · 轮廓外壳 · {style_label}{suffix} {version}" + (" · 轻量视口" if preview else "")
 
     tree = bpy.data.node_groups.new(label, "ShaderNodeTree")
     tree.interface.new_socket(name="表面", in_out="OUTPUT", socket_type="NodeSocketShader")
@@ -3985,7 +3993,7 @@ def shared_outline_halo_material(style_id="SPLIT", scheme_mode="SPECTRAL",
     g.node("NodeGroupOutput", "表面", [(0, build_outline_halo_shader(
         g, style_id=style_id, scheme_mode=scheme_mode,
         split_arcs=eff_arcs, arc_gap_on=eff_gap, gravity_on=eff_grav, rainbow_on=eff_rb,
-        filament_on=eff_fil, merge_count=merge_count,
+        filament_on=eff_fil, merge_count=merge_count, preview=preview,
     ))])
 
     mat = bpy.data.materials.new(label)

@@ -174,6 +174,7 @@ def _build_cache(cache, source, body, vertex_group, collection):
 def _build_nodes(cache):
     tree = bpy.data.node_groups.new("黑洞 · 消散几何", "GeometryNodeTree")
     tree[COL.SUPPORT_ID] = True
+    tree[P.VIEWPORT_GEOMETRY] = True
     cache[TREE] = tree.name
     for name, kind, default in (
         ("Geometry", "Geometry", None), ("消散进度", "Float", 0.0), ("碎片大小", "Float", 1.0),
@@ -314,8 +315,7 @@ def _build_nodes(cache):
                        math("MULTIPLY", math("SINE", idx), .31)))))
     dust_proto = node("GeometryNodeMeshIcoSphere", Radius=1.0, Subdivisions=1).outputs[0]
     dust_subset = math("MULTIPLY", math("LESS_THAN", math("MODULO", idx, 8), 4),
-                       math("SUBTRACT", 1, math("MULTIPLY", preview,
-                            math("GREATER_THAN", math("MODULO", idx, 16), .5))))
+                       math("SUBTRACT", 1, preview))
     dust_mask = math("MULTIPLY", dust_subset, math("MULTIPLY", detached,
                      math("MULTIPLY", math("GREATER_THAN", dust_life, .12),
                           math("LESS_THAN", dust_life, .975))))
@@ -364,8 +364,11 @@ def sync(controller, scene):
     if not hole:
         return
     mod = controller.modifiers[0]
-    if mod.node_group is None:
+    if mod.node_group is None or not mod.node_group.get(P.VIEWPORT_GEOMETRY):
+        old = mod.node_group
         mod.node_group = _build_nodes(cache)
+        if old and old.get(COL.SUPPORT_ID) and old.users == 0:
+            bpy.data.node_groups.remove(old)
     camera = scene.camera
     changed = False
     for name, value in (
