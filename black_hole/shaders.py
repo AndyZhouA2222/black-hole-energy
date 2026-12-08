@@ -8,12 +8,9 @@ _ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 _REF_BLEND = _ASSETS_DIR / "bh_refs_082.blend"
 _A_STARS_FILE = _ASSETS_DIR / "a_stars_nebula.png"
 _A_STARS_IMG_NAME = "BH_A_Stars_Nebula_082"
-MATERIAL_REVISION = "088"
+MATERIAL_REVISION = "0813"
 CRYSTAL_MATERIAL_REVISION = "CRYSTAL0812"
-_HALO_NEBULA_LABELS = {"A星云贴图", "A星云贴图接缝"}
-_HALO_HDR_LABEL = "外沿星云HDR"
 _NEBULA_TEX_LABELS = {
-    *_HALO_NEBULA_LABELS,
     "暗核A星云",
     "暗核A星云邻域P",
     "暗核A星云邻域M",
@@ -37,14 +34,8 @@ def resolve_nebula_image(nebula_image=None):
     return load_a_stars_image()
 
 
-def _halo_nebula_settings(img):
-    extension = "REPEAT" if img.name == _A_STARS_IMG_NAME else "EXTEND"
-    hdr = img.is_float or img.file_format in {"OPEN_EXR", "OPEN_EXR_MULTILAYER", "HDR"}
-    return extension, float(hdr)
-
-
 def _set_nebula_image_in_tree(tree, img):
-    """Update existing nebula image nodes and halo exposure without rebuilding the tree."""
+    """Update existing core nebula image nodes without rebuilding the tree."""
     changed = False
     if tree is None:
         return False
@@ -52,16 +43,6 @@ def _set_nebula_image_in_tree(tree, img):
         if n.type == "TEX_IMAGE" and n.label in _NEBULA_TEX_LABELS:
             if n.image != img:
                 n.image = img
-                changed = True
-            if n.label in _HALO_NEBULA_LABELS:
-                extension, _ = _halo_nebula_settings(img)
-                if n.extension != extension:
-                    n.extension = extension
-                    changed = True
-        elif n.type == "VALUE" and n.label == _HALO_HDR_LABEL:
-            _, hdr = _halo_nebula_settings(img)
-            if n.outputs[0].default_value != hdr:
-                n.outputs[0].default_value = hdr
                 changed = True
         elif n.type == "GROUP" and n.node_tree is not None:
             if _set_nebula_image_in_tree(n.node_tree, img):
@@ -107,7 +88,7 @@ def swap_nebula_image_on_material(mat, new_img, owner_objs=()):
     if mat is None or not mat.use_nodes:
         return mat
     old_key = mat.get(P.MATERIAL_KEY_TAG, "")
-    if "FILAMENT08" not in old_key and "STARS08" not in old_key:
+    if "|NEB:" not in old_key or "|STARS084" not in old_key:
         return mat
     img = resolve_nebula_image(new_img)
     new_key = _rewrite_neb_key(old_key, img.name)
@@ -165,36 +146,6 @@ def _nebula_axis(g, coord, offset_key):
     scale_delta = m("SUBTRACT", m("MAXIMUM", g.attribute(P.NEBULA_SCALE), 0.25), 1.0)
     offset = m("MULTIPLY", m("SUBTRACT", coord, 0.5), scale_delta)
     return m("ADD", coord, m("ADD", offset, g.attribute(offset_key)))
-
-
-def _halo_nebula_sample(g, img, theta, u_lin, u_lap, v_coord):
-    """Cross-fade two angular charts only where atan2 wraps from +pi to -pi."""
-    m, v = g.scalar, g.vector
-    extension, hdr = _halo_nebula_settings(img)
-
-    def sample(u, label):
-        u_coord = _mirror_wrap01(g, _nebula_axis(g, u, P.NEBULA_U))
-        uv = g.node("ShaderNodeCombineXYZ", "A外沿极坐标UV", [("X", u_coord), ("Y", v_coord)]).outputs[0]
-        return g.node("ShaderNodeTexImage", label, [("Vector", uv)], image=img,
-                      extension=extension, interpolation="Linear").outputs["Color"]
-
-    other_u = m("SUBTRACT", u_lin, m("MULTIPLY", m("SIGN", theta), u_lap))
-    # At the join the samples exchange places at equal weight. Outside the blend
-    # the first sample is identical to the existing mapping, even with seeded stretch.
-    blend = m("MULTIPLY", 0.5, g.smoothstep01(m("ABSOLUTE", theta), math.pi - 0.20, math.pi))
-    color = g.mix_vec(blend, sample(u_lin, "A星云贴图"), sample(other_u, "A星云贴图接缝"))
-
-    hdr_node = g.node("ShaderNodeValue", _HALO_HDR_LABEL)
-    hdr_node.outputs[0].default_value = hdr
-    # Fit the brightest channel under the halo's existing shoulder. One RGB gain
-    # keeps source hue, while the log curve separates highlights at HDR levels.
-    rgb = g.node("ShaderNodeSeparateXYZ", "外沿线性RGB", [(0, color)]).outputs
-    peak = m("MAXIMUM", 0.0, m("MAXIMUM", rgb[0], m("MAXIMUM", rgb[1], rgb[2])))
-    log_peak = m("LOGARITHM", m("ADD", 1.0, m("MULTIPLY", peak, 8.0)), 2.0)
-    shoulder = m("MULTIPLY", 0.58, m("DIVIDE", log_peak, m("ADD", 6.0, log_peak)))
-    hdr_gain = m("DIVIDE", shoulder, peak)
-    gain = m("ADD", 1.0, m("MULTIPLY", hdr_node.outputs[0], m("SUBTRACT", hdr_gain, 1.0)))
-    return v("SCALE", color, gain)
 
 
 def _star_points_shader(g, x, y, seed, mask):
@@ -768,12 +719,8 @@ def _eval_rainbow_fringe(g, d_rad, u_ang, strength, width=1.0, label="彩虹描�
     ], node_tree=shared_rainbow_fringe_group()).outputs["虹边发光"]
 
 
-def filament_and_starfield_emission(g, style_id, ctx, root, reach,
-                                    is_outline=False, filament_on=True, starfield_on=False,
-                                    nebula_image=None, *, use_nebula_image=True):
-    """J+A outer filament band, J faint cool inner arc, per-seed varied swappable nebula fringe
-    and chroma-preserving daylight backing.
-    Returns (em_add, alpha_absorb, tint_col)."""
+def filament_emission(g, style_id, ctx, root, reach, *, is_outline=False):
+    """Procedural outer filaments and their daylight backing."""
     m, v = g.scalar, g.vector
     b = ctx["b"]
     align, cross = ctx["align"], ctx["cross"]
@@ -782,11 +729,6 @@ def filament_and_starfield_emission(g, style_id, ctx, root, reach,
     cos_in = m("COSINE", inflow_ang)
     sin_in = m("SINE", inflow_ang)
 
-    # On outline shells for wide secondary styles (CONCENTRIC/LAYERED/THIN_EDGE) with starfield OFF,
-    # skip image lookup & daylight backing to keep Torus worst-case strictly < 300 ms!
-    use_a_tex = use_nebula_image and (
-        not is_outline or starfield_on or style_id in ("SPLIT", "ACCRETION", "MULTI_RING")
-    )
     use_backing = (not is_outline) or (style_id in ("SPLIT", "ACCRETION", "MULTI_RING"))
 
     # 0.8.4: Full-360° balanced halo with mild 1.5–1.7× brighter side (rotated by 光环位置, varied by 变化).
@@ -794,117 +736,49 @@ def filament_and_starfield_emission(g, style_id, ctx, root, reach,
     facing_in = g.clamp01(m("ADD", 0.5, m("MULTIPLY", 0.5, cos_in)))
     inflow_wide = facing_in
     inflow_hot = m("MULTIPLY", facing_in, facing_in)
-    dir_weight = (m("ADD", 0.46, m("MULTIPLY", facing_in, 0.79)) if ctx.get("instance_var")
-                  else m("ADD", 0.68, m("MULTIPLY", facing_in, 0.36)))
-
     reach_mul = g.node("ShaderNodeClamp", "光丝范围限幅", [
-        (0, ctx["filament_reach"] if filament_on else 1.0), (1, 0.5), (2, 2.0),
+        (0, ctx["filament_reach"]), (1, 0.5), (2, 2.0),
     ], clamp_type="MINMAX").outputs[0]
-    eff_reach = reach if isinstance(reach_mul, float) else m("MULTIPLY", reach, reach_mul)
+    eff_reach = m("MULTIPLY", reach, reach_mul)
 
     if is_outline:
         inner_off = 0.045 * reach
         gap_off = 0.115 * reach
-        fringe_off = 0.02 * reach
         band_span = m("MULTIPLY", eff_reach, 0.88)
         arc_w = 0.011
     elif style_id == "ACCRETION":
         inner_off = 0.056
         gap_off = 0.145
-        fringe_off = 0.12
         band_span = m("MULTIPLY", eff_reach, 0.86)
         arc_w = 0.0085
     elif style_id == "MULTI_RING":
         inner_off = 0.065
         gap_off = 0.155
-        fringe_off = 0.06
         band_span = m("MULTIPLY", eff_reach, 0.86)
         arc_w = 0.0090
     elif style_id == "SPLIT":
-        # Push nebula & filament band cleanly OUTSIDE the 分色细弧 zone (b = 1.12..1.30) so arcs stay razor-clear!
         inner_off = 0.055
         gap_off = 0.175
-        fringe_off = 0.095
         band_span = m("MULTIPLY", eff_reach, 0.86)
         arc_w = 0.0085
     else:
         inner_off = 0.055
         gap_off = 0.128
-        fringe_off = 0.04
         band_span = m("MULTIPLY", eff_reach, 0.88)
         arc_w = 0.0085
 
     r_inner_arc = root + inner_off
     band_start = root + gap_off
-    fringe_start = root + fringe_off
 
-    # Mild full-circle width modulation [0.92 .. 1.08] -> halo wraps evenly all 360° around the circle!
-    flare = (m("ADD", 0.78, m("MULTIPLY", facing_in, 0.48)) if ctx.get("instance_var")
-             else m("ADD", 0.92, m("MULTIPLY", facing_in, 0.16)))
-    r_band = m("DIVIDE", m("SUBTRACT", b, band_start), m("MULTIPLY", band_span, flare))
-    r_fringe = m("DIVIDE", m("SUBTRACT", b, fringe_start), m("MULTIPLY", eff_reach, flare))
-
-    # -----------------------------------------------------------------------
-    # Per-seed variation in the active nebula image comes from bh_var_*:
-    #   - full-panorama U offset (extra_phase in [0, 1))
-    #   - random V band (p1, p4) picking a different row (nebula / galaxy / deep-blue starfield)
-    #   - random horizontal & vertical mirror flip (p2, p3)
-    #   - random angular stretch (p4 in [0.48, 1.00])
-    # -----------------------------------------------------------------------
-    if use_a_tex:
-        a_img = resolve_nebula_image(nebula_image)
-        p1_01 = m("ADD", 0.5, m("MULTIPLY", 0.5, ctx["p1"]))
-        p3_01 = m("ADD", 0.5, m("MULTIPLY", 0.5, ctx["p3"]))
-        p4_01 = m("ADD", 0.5, m("MULTIPLY", 0.5, ctx["p4"]))
-
-        # Random angular stretch [0.48 .. 1.00] & random mirror flip in U (p2 >= 0 -> +1 else -1)
-        u_stretch = m("ADD", 0.48, m("MULTIPLY", p4_01, 0.52))
-        flip_u = m("SUBTRACT", m("MULTIPLY", m("GREATER_THAN", ctx["p2"], 0.0), 2.0), 1.0)
-        swirl_u = m("MULTIPLY", g.clamp01(r_fringe), m("ADD", 0.08, m("MULTIPLY", ctx["p2"], 0.05)))
-        # Full-panorama U offset (extra_phase spans entire [0..1] width!)
-        u_lin = m("ADD",
-                  m("MULTIPLY", m("MULTIPLY", m("DIVIDE", inflow_ang, math.tau), u_stretch), flip_u),
-                  m("ADD", m("ADD", ctx["extra_phase"], 0.25), swirl_u))
-        # Random V band across the panorama + random vertical mirror flip (p3 > 0)
-        v_start = m("ADD", 0.04, m("MULTIPLY", p1_01, 0.42))
-        v_span = m("ADD", 0.44, m("MULTIPLY", p4_01, 0.16))
-        v_raw = g.clamp01(m("ADD", v_start, m("MULTIPLY", g.clamp01(r_fringe), v_span)))
-        flip_v = m("GREATER_THAN", ctx["p3"], 0.0)
-        v_outer = m("ADD", m("MULTIPLY", v_raw, m("SUBTRACT", 1.0, flip_v)),
-                    m("MULTIPLY", m("SUBTRACT", 1.0, v_raw), flip_v))
-        # Fold at the edges while keeping the old in-range V samples bit-exact.
-        v_period = m("MULTIPLY", m("FRACT", m("MULTIPLY", _nebula_axis(g, v_outer, P.NEBULA_V), 0.5)), 2.0)
-        v_outer = m("MINIMUM", v_period, m("SUBTRACT", 2.0, v_period))
-
-        tex_raw = _halo_nebula_sample(g, a_img, theta, u_lin, m("MULTIPLY", u_stretch, flip_u), v_outer)
-
-        # HDR/EXR chroma-preserving soft-knee compression -> [0, ~0.45]
-        tex_a, tex_luma, tex_is_hdr, _ = _hdr_compress_color(g, tex_raw, "外沿HDR压限")
-
-        # Small per-seed hue & brightness shift around source colours (叠色 only; 自定义 tints below)
-        if not ctx["is_custom"]:
-            neb_hue = m("ADD", 0.5, m("MULTIPLY", ctx["hue_shift_spec"], 0.85))
-            neb_val = m("ADD", 0.86, m("MULTIPLY", p3_01, 0.28))
-            tex_a = g.node("ShaderNodeHueSaturation", "星云叠色微变", [
-                ("Hue", neb_hue), ("Saturation", 1.08), ("Value", neb_val), ("Fac", 1.0), ("Color", tex_a),
-            ]).outputs["Color"]
-            tex_luma = m("MULTIPLY", tex_luma, neb_val)
-
-        # Crisp pinprick star-dust specks & rich nebula mask (calm down on HDR > 1.0 so zero white blowout!)
-        hdr_calm = m("SUBTRACT", 1.0, m("MULTIPLY", tex_is_hdr, 0.80))
-        a_specks = m("MULTIPLY", m("POWER", g.smoothstep01(tex_luma, 0.028, 0.28), 1.60), hdr_calm)
-        a_neb_mask = g.smoothstep01(tex_luma, 0.006, 0.14)
-        tex_boost = v("SCALE", tex_a, m("ADD", 1.05, m("MULTIPLY", a_specks, 1.75)))
+    # Accretion keeps a fixed radial profile as its bright side turns around the centre.
+    if style_id == "ACCRETION":
+        flare = 1.0
+    elif ctx.get("instance_var"):
+        flare = m("ADD", 0.78, m("MULTIPLY", facing_in, 0.48))
     else:
-        tex_a = (0.0, 0.0, 0.0)
-        tex_luma = 0.0
-        tex_is_hdr = 0.0
-        hdr_calm = 1.0
-        a_specks = 0.0
-        a_neb_mask = 0.55
-        tex_boost = (0.0, 0.0, 0.0)
+        flare = m("ADD", 0.92, m("MULTIPLY", facing_in, 0.16))
+    r_band = m("DIVIDE", m("SUBTRACT", b, band_start), m("MULTIPLY", band_span, flare))
 
-    em_total = None
     alpha_acc = 0.0
     tint_col = None
 
@@ -932,189 +806,103 @@ def filament_and_starfield_emission(g, style_id, ctx, root, reach,
                 pal = P.STYLE_SPECTRAL_GLOW.get(style_id, (0.4, 0.1, 0.3))
                 tint_col = v("SCALE", pal, 0.18)
 
-    # -----------------------------------------------------------------------
-    # 1. J's filaments + J's faint cool inner arc + balanced 360° nebula fringe
-    # -----------------------------------------------------------------------
-    if filament_on:
-        fil_str = ctx["filament_strength"]
+    fil_str = ctx["filament_strength"]
 
-        r_j_in = m("SUBTRACT", 1.0, r_band)
-        if is_outline and style_id == "CONCENTRIC":
-            # Analytic spiral filament wave for wide CONCENTRIC outline halo (zero 3D noise -> keeps Torus < 285 ms!)
-            sp_ph = m("ADD", m("MULTIPLY", r_band, 26.0), m("MULTIPLY", theta, 2.0))
-            sp_w1 = m("POWER", m("ADD", 0.5, m("MULTIPLY", 0.5, m("SINE", sp_ph))), 3.0)
-            sp_w2 = m("POWER", m("ADD", 0.5, m("MULTIPLY", 0.5, m("COSINE", m("SUBTRACT", m("MULTIPLY", r_band, 44.0), theta)))), 4.0)
-            j_raw = m("MULTIPLY", m("ADD", m("MULTIPLY", sp_w1, 0.72), m("MULTIPLY", sp_w2, 0.45)), 3.2)
+    r_j_in = m("SUBTRACT", 1.0, r_band)
+    if is_outline and style_id == "CONCENTRIC":
+        # Analytic spiral filament wave for wide CONCENTRIC outline halo (zero 3D noise -> keeps Torus < 285 ms!)
+        sp_ph = m("ADD", m("MULTIPLY", r_band, 26.0), m("MULTIPLY", theta, 2.0))
+        sp_w1 = m("POWER", m("ADD", 0.5, m("MULTIPLY", 0.5, m("SINE", sp_ph))), 3.0)
+        sp_w2 = m("POWER", m("ADD", 0.5, m("MULTIPLY", 0.5, m("COSINE", m("SUBTRACT", m("MULTIPLY", r_band, 44.0), theta)))), 4.0)
+        j_raw = m("MULTIPLY", m("ADD", m("MULTIPLY", sp_w1, 0.72), m("MULTIPLY", sp_w2, 0.45)), 3.2)
+    else:
+        twist_j = m("ADD", theta, m("MULTIPLY", g.clamp01(r_band), m("ADD", 0.32, m("MULTIPLY", ctx["p2"], 0.22))))
+        j_grp = g.node("ShaderNodeGroup", "J吸积光丝", [
+            ("RadiusU", r_j_in),
+            ("CosTheta", m("COSINE", twist_j)),
+            ("SinTheta", m("SINE", twist_j)),
+            ("Height", m("MULTIPLY", ctx["filament_height"], 0.00035)),
+            ("SeedOffset", ctx["var_c"]),
+        ], node_tree=load_j_filament_group(lite=is_outline))
+        j_raw = j_grp.outputs["Filament"]
+
+    in_j_band = m("MULTIPLY", g.smoothstep01(r_band, -0.02, 0.06), g.smoothstep01(r_band, 1.02, 0.86))
+    j_dir_amp = m("ADD", 0.70, m("MULTIPLY", facing_in, 0.38))
+    j_body = m("MULTIPLY", m("MULTIPLY", j_raw, in_j_band), j_dir_amp)
+
+    # High-saturation filament palettes
+    if style_id == "ACCRETION":
+        if ctx["is_custom"]:
+            # Faithful J copper-gold palette: deep copper-amber -> warm J copper (1.0, 0.497, 0.249) -> warm gold core
+            j_deep = g.mix_vec(0.35, (0.86, 0.25, 0.03), ctx["glow_col"])
+            j_mid = g.mix_vec(0.32, (1.0, 0.49685, 0.24872), ctx["main_col"])
+            j_hot = (1.0, 0.80, 0.44)
+            mid_t = g.smoothstep01(j_raw, 0.35, 2.2)
+            hot_t = g.smoothstep01(j_raw, 2.4, 8.8)
+            j_col = g.mix_vec(hot_t, g.mix_vec(mid_t, j_deep, j_mid), j_hot)
         else:
-            twist_j = m("ADD", theta, m("MULTIPLY", g.clamp01(r_band), m("ADD", 0.32, m("MULTIPLY", ctx["p2"], 0.22))))
-            j_grp = g.node("ShaderNodeGroup", "J吸积光丝", [
-                ("RadiusU", r_j_in),
-                ("CosTheta", m("COSINE", twist_j)),
-                ("SinTheta", m("SINE", twist_j)),
-                ("Height", m("MULTIPLY", ctx["filament_height"], 0.00035)),
-                ("SeedOffset", ctx["var_c"]),
-            ], node_tree=load_j_filament_group(lite=is_outline))
-            j_raw = j_grp.outputs["Filament"]
-
-        in_j_band = m("MULTIPLY", g.smoothstep01(r_band, -0.02, 0.06), g.smoothstep01(r_band, 1.02, 0.86))
-        j_dir_amp = m("ADD", 0.70, m("MULTIPLY", facing_in, 0.38))
-        if use_a_tex and style_id != "ACCRETION":
-            outer_t = g.smoothstep01(r_band, 0.44, 0.94)
-            fray_mod = m("ADD", m("SUBTRACT", 1.0, m("MULTIPLY", outer_t, 0.58)),
-                         m("MULTIPLY", m("MULTIPLY", outer_t, 0.72), m("ADD", 0.30, m("MULTIPLY", a_neb_mask, 0.95))))
-            j_body = m("MULTIPLY", m("MULTIPLY", j_raw, in_j_band), m("MULTIPLY", fray_mod, j_dir_amp))
+            phase = m("FRACT", m("ADD", m("ADD", m("DIVIDE", theta, math.tau), 0.5), ctx["arc_hue_phase"]))
+            j_col = g.ramp(phase, ARC_PRISM, "吸积叠色丝")
+        j_gain = 1.15
+    elif style_id == "SPLIT":
+        if ctx["is_custom"]:
+            j_col = g.mix_vec(g.smoothstep01(j_raw, 1.4, 7.0), ctx["glow_col"], hot_core_color(g, ctx["main_col"], 0.18))
         else:
-            # On ACCRETION (J copper look) keep crisp dark inter-filament gaps all 360° without nebula haze!
-            j_body = m("MULTIPLY", m("MULTIPLY", j_raw, in_j_band), j_dir_amp)
+            pink_blue = g.mix_vec(inflow_wide, (0.14, 0.42, 1.00), (1.00, 0.12, 0.52))
+            j_col = g.mix_vec(inflow_hot, pink_blue, (1.00, 0.40, 0.76))
+        j_gain = 0.24
+    elif style_id == "MULTI_RING":
+        if ctx["is_custom"]:
+            # Pure saturated electric violet (squared glow_col kills green wash over daylight walls!)
+            sat_g = v("MULTIPLY", ctx["glow_col"], ctx["glow_col"])
+            c_deep = g.mix_vec(0.25, sat_g, (0.14, 0.005, 1.00))
+            c_hi = g.mix_vec(0.32, sat_g, ctx["glow_col"])
+            j_col = g.mix_vec(g.smoothstep01(j_raw, 1.4, 7.5), c_deep, c_hi)
+        else:
+            phase = m("FRACT", m("ADD", m("ADD", m("DIVIDE", theta, math.tau), 0.5), ctx["arc_hue_phase"]))
+            j_col = g.ramp(phase, ARC_PRISM, "多环叠色丝")
+        j_gain = 0.30
+    else:
+        if ctx["is_custom"]:
+            j_col = g.mix_vec(g.smoothstep01(j_raw, 1.2, 6.5), ctx["glow_col"], ctx["main_col"])
+        else:
+            pal = P.STYLE_SPECTRAL_GLOW.get(style_id, (1.0, 0.45, 0.80))
+            j_col = g.mix_vec(g.smoothstep01(j_raw, 1.2, 6.5), pal, hot_core_color(g, pal, 0.25))
+        j_gain = 0.36
 
-        # High-saturation filament palettes
+    j_em = v("SCALE", j_col, m("MULTIPLY", j_body, j_gain))
+
+    # Faint cool arc in the gap before the main filaments.
+    d_inner = m("SUBTRACT", b, r_inner_arc)
+    inner_core = g.lobe(d_inner, arc_w, "J内淡冷弧芯")
+    shoulder_mod = m("ADD", 0.22, m("MULTIPLY", 0.78, m("POWER", m("ABSOLUTE", sin_in), 1.35)))
+    inner_prof = m("MULTIPLY", inner_core, shoulder_mod)
+    cool_arc_col = (0.58, 0.76, 1.00)
+    if ctx["is_custom"] and style_id != "ACCRETION":
+        cool_arc_col = g.mix_vec(0.14, cool_arc_col, hot_core_color(g, ctx["main_col"], 0.30))
+    inner_gain = 1.28 if style_id == "ACCRETION" else 0.55
+    inner_arc_em = v("SCALE", cool_arc_col, m("MULTIPLY", inner_prof, inner_gain))
+
+    fil_em = v("SCALE", v("ADD", j_em, inner_arc_em), fil_str)
+    if use_backing:
+        j_vis = g.clamp01(m("MULTIPLY", j_body, 0.85))
         if style_id == "ACCRETION":
-            if ctx["is_custom"]:
-                # Faithful J copper-gold palette: deep copper-amber -> warm J copper (1.0, 0.497, 0.249) -> warm gold core
-                j_deep = g.mix_vec(0.35, (0.86, 0.25, 0.03), ctx["glow_col"])
-                j_mid = g.mix_vec(0.32, (1.0, 0.49685, 0.24872), ctx["main_col"])
-                j_hot = (1.0, 0.80, 0.44)
-                mid_t = g.smoothstep01(j_raw, 0.35, 2.2)
-                hot_t = g.smoothstep01(j_raw, 2.4, 8.8)
-                j_col = g.mix_vec(hot_t, g.mix_vec(mid_t, j_deep, j_mid), j_hot)
-            else:
-                phase = m("FRACT", m("ADD", m("ADD", m("DIVIDE", theta, math.tau), 0.5), ctx["arc_hue_phase"]))
-                j_col = g.ramp(phase, ARC_PRISM, "吸积叠色丝")
-            j_gain = 1.15
-        elif style_id == "SPLIT":
-            if ctx["is_custom"]:
-                j_col = g.mix_vec(g.smoothstep01(j_raw, 1.4, 7.0), ctx["glow_col"], hot_core_color(g, ctx["main_col"], 0.18))
-            else:
-                pink_blue = g.mix_vec(inflow_wide, (0.14, 0.42, 1.00), (1.00, 0.12, 0.52))
-                pink_hot = g.mix_vec(inflow_hot, pink_blue, (1.00, 0.40, 0.76))
-                j_col = g.mix_vec(0.42, pink_hot, v("SCALE", tex_boost, 1.35)) if use_a_tex else pink_hot
-            j_gain = 0.24
-        elif style_id == "MULTI_RING":
-            if ctx["is_custom"]:
-                # Pure saturated electric violet (squared glow_col kills green wash over daylight walls!)
-                sat_g = v("MULTIPLY", ctx["glow_col"], ctx["glow_col"])
-                c_deep = g.mix_vec(0.25, sat_g, (0.14, 0.005, 1.00))
-                c_hi = g.mix_vec(0.32, sat_g, ctx["glow_col"])
-                j_col = g.mix_vec(g.smoothstep01(j_raw, 1.4, 7.5), c_deep, c_hi)
-            else:
-                phase = m("FRACT", m("ADD", m("ADD", m("DIVIDE", theta, math.tau), 0.5), ctx["arc_hue_phase"]))
-                j_col = g.ramp(phase, ARC_PRISM, "多环叠色丝")
-            j_gain = 0.30
+            # Keep dark moat + dark inter-filament gaps deeply darkened against bright cloudy sky!
+            rim_collar = g.ramp_range(b, 0.99, 1.78, [
+                (0.99, 0.96), (1.12, 0.88), (1.42, 0.74), (1.66, 0.35), (1.78, 0.0),
+            ], "日光吸积暗隙衬底")
         else:
-            if ctx["is_custom"]:
-                j_col = g.mix_vec(g.smoothstep01(j_raw, 1.2, 6.5), ctx["glow_col"], ctx["main_col"])
-            else:
-                pal = P.STYLE_SPECTRAL_GLOW.get(style_id, (1.0, 0.45, 0.80))
-                j_col = g.mix_vec(g.smoothstep01(j_raw, 1.2, 6.5), pal, hot_core_color(g, pal, 0.25))
-            j_gain = 0.36
-
-        j_em = v("SCALE", j_col, m("MULTIPLY", j_body, j_gain))
-
-        # 1b. Balanced 360° frayed nebula fringe (sits outside 分色细弧 on SPLIT, pure copper-gold on ACCRETION!)
-        if use_a_tex:
-            fringe_env = g.ramp_range(r_fringe, 0.0, 1.05, [
-                (0.00, 0.00), (0.10, 0.72), (0.28, 1.00), (0.56, 0.48), (0.84, 0.14), (1.05, 0.00),
-            ], "A散边径向包络")
-            # Mild 1.68x directional modulation [0.62 .. 1.04] -> wraps smoothly all 360° around the hole!
-            a_dir_amp = m("ADD", 0.62, m("MULTIPLY", facing_in, 0.42))
-            if not ctx["is_custom"]:
-                a_col_raw = v("ADD", v("SCALE", tex_a, 1.35), v("SCALE", tex_boost, m("MULTIPLY", a_specks, 0.80)))
-            elif style_id == "ACCRETION":
-                # 100% pure copper-gold tint (ZERO pink/blue nebula bleed on 吸积光带!)
-                gold_tint = g.mix_vec(inflow_hot, ctx["glow_col"], ctx["main_col"])
-                a_col_raw = v("SCALE", gold_tint, m("ADD", m("MULTIPLY", tex_luma, 1.8), m("MULTIPLY", a_specks, 0.85)))
-            else:
-                # High-saturation custom palette tint (never washes bright daylight walls to white!)
-                sat_g = v("MULTIPLY", ctx["glow_col"], ctx["glow_col"])
-                pal_tint = g.mix_vec(inflow_hot, sat_g, ctx["glow_col"])
-                a_col_raw = g.mix_vec(0.90, tex_boost, v("SCALE", pal_tint, m("ADD", m("MULTIPLY", tex_luma, 2.2), m("MULTIPLY", a_specks, 0.9))))
-            # Strict monotonic emission ceiling + HDR excess calm -> blazing EXR/HDR NEVER blows out!
-            a_col_luma = m("MAXIMUM", v("DOT_PRODUCT", a_col_raw, (0.2126, 0.7152, 0.0722)), 0.0)
-            a_hdr_damp = m("SUBTRACT", 1.0, m("MULTIPLY", tex_is_hdr, 0.40))
-            a_col = v("SCALE", a_col_raw, m("MULTIPLY", m("DIVIDE", 1.0, m("ADD", 1.0, m("MULTIPLY", a_col_luma, 1.25))), a_hdr_damp))
-
-            a_style_gain = 0.56 if style_id == "SPLIT" else (0.58 if style_id == "MULTI_RING" else (0.22 if style_id == "ACCRETION" else 0.70))
-            a_em = v("SCALE", a_col, m("MULTIPLY", m("MULTIPLY", fringe_env, a_dir_amp), a_style_gain))
-        else:
-            fringe_env = None
-            a_dir_amp = None
-            a_em = None
-
-        # 1c. J's faint cool grey-blue inner arc (inside the band, separated from J filaments by a clear dark gap!)
-        d_inner = m("SUBTRACT", b, r_inner_arc)
-        inner_core = g.lobe(d_inner, arc_w, "J内淡冷弧芯")
-        if use_a_tex:
-            inner_soft = g.lobe(d_inner, arc_w * 2.4, "J内淡冷弧晕")
-            inner_comb = m("ADD", inner_core, m("MULTIPLY", inner_soft, 0.24))
-        else:
-            inner_comb = inner_core
-        shoulder_mod = m("ADD", 0.22, m("MULTIPLY", 0.78, m("POWER", m("ABSOLUTE", sin_in), 1.35)))
-        inner_prof = m("MULTIPLY", inner_comb, shoulder_mod)
-        cool_arc_col = (0.58, 0.76, 1.00)
-        if ctx["is_custom"] and style_id != "ACCRETION":
-            cool_arc_col = g.mix_vec(0.14, cool_arc_col, hot_core_color(g, ctx["main_col"], 0.30))
-        inner_gain = 1.28 if style_id == "ACCRETION" else 0.55
-        inner_arc_em = v("SCALE", cool_arc_col, m("MULTIPLY", inner_prof, inner_gain))
-
-        fil_base_em = j_em if a_em is None else v("ADD", j_em, a_em)
-        fil_em = v("SCALE", v("ADD", fil_base_em, inner_arc_em), fil_str)
-        em_total = fil_em
-
-        # Chroma-selective daylight backing: starts RIGHT AT b = 0.99 so sunlit clouds/marble behind rim,
-        # arcs, and copper J filaments darken into deep saturated colour (ZERO effect on dark scenes!)
-        if use_backing:
-            j_vis = g.clamp01(m("MULTIPLY", j_body, 0.85))
-            if fringe_env is not None:
-                a_vis = g.clamp01(m("MULTIPLY", m("MULTIPLY", fringe_env, a_dir_amp),
-                                    m("ADD", m("MULTIPLY", a_neb_mask, 0.72), m("MULTIPLY", a_specks, 0.65))))
-            else:
-                a_vis = 0.0
-            if style_id == "ACCRETION":
-                # Keep dark moat + dark inter-filament gaps deeply darkened against bright cloudy sky!
-                rim_collar = g.ramp_range(b, 0.99, 1.78, [
-                    (0.99, 0.96), (1.12, 0.88), (1.42, 0.74), (1.66, 0.35), (1.78, 0.0),
-                ], "日光吸积暗隙衬底")
-            else:
-                collar_hi = 1.36 if style_id == "MULTI_RING" else (1.26 if style_id == "SPLIT" else 1.24)
-                collar_mid = 1.22 if style_id == "MULTI_RING" else 1.16
-                rim_collar = g.ramp_range(b, 0.99, collar_hi, [
-                    (0.99, 0.98), (1.13, 0.94), (collar_mid, 0.65), (collar_hi, 0.0),
-                ], "日光紧致光环衬底")
-            a_back_w = 0.22 if style_id == "SPLIT" else 0.65
-            j_back_w = 0.35 if style_id == "SPLIT" else 0.95
-            fil_dens = g.clamp01(m("ADD",
-                                   m("ADD", m("MULTIPLY", j_vis, j_back_w), m("MULTIPLY", a_vis, a_back_w)),
-                                   m("ADD", m("MULTIPLY", inner_prof, 0.45), rim_collar)))
-            alpha_acc = m("MULTIPLY", fil_dens, g.clamp01(m("MULTIPLY", fil_str, 2.00)))
-
-    # -----------------------------------------------------------------------
-    # 2. Fake Starfield outer rim dust fringe (星空, balanced 360°, gold-tinted on ACCRETION)
-    #    Reuses the sample used by the outer filament band.
-    # -----------------------------------------------------------------------
-    if starfield_on:
-        star_str = ctx["starfield_strength"]
-        rim_dust_env = g.ramp_range(r_fringe, 0.0, 0.98, [
-            (0.00, 0.00), (0.06, 0.85), (0.22, 1.00), (0.54, 0.42), (0.98, 0.00),
-        ], "外沿星尘包络")
-        rim_dust_dir = m("ADD", 0.66, m("MULTIPLY", facing_in, 0.38))
-        rim_speck_w = m("MULTIPLY", m("MULTIPLY", rim_dust_env, rim_dust_dir),
-                        m("ADD", m("MULTIPLY", a_specks, 2.10), m("MULTIPLY", m("MULTIPLY", a_neb_mask, 0.10), hdr_calm)))
-        if not ctx["is_custom"]:
-            rim_star_col = tex_boost
-        elif style_id == "ACCRETION":
-            rim_star_col = v("SCALE", g.mix_vec(0.45, ctx["glow_col"], ctx["main_col"]), m("ADD", 0.65, m("MULTIPLY", a_specks, 1.2)))
-        else:
-            rim_star_col = g.mix_vec(0.72, tex_boost, g.mix_vec(0.30, ctx["glow_col"], ctx["main_col"]))
-        star_em_raw = v("SCALE", rim_star_col, m("MULTIPLY", m("MULTIPLY", rim_speck_w, 1.25), star_str))
-        star_luma = m("MAXIMUM", v("DOT_PRODUCT", star_em_raw, (0.2126, 0.7152, 0.0722)), 0.0)
-        star_em = v("SCALE", star_em_raw, m("DIVIDE", 1.0, m("ADD", 1.0, m("MULTIPLY", star_luma, 0.95))))
-
-        em_total = star_em if em_total is None else v("ADD", em_total, star_em)
-        if use_backing:
-            star_alpha = m("MULTIPLY", g.clamp01(m("MULTIPLY", rim_speck_w, 0.48)), star_str)
-            alpha_acc = star_alpha if isinstance(alpha_acc, float) else m("MAXIMUM", alpha_acc, star_alpha)
-
-    return em_total, alpha_acc, tint_col
+            collar_hi = 1.36 if style_id == "MULTI_RING" else (1.26 if style_id == "SPLIT" else 1.24)
+            collar_mid = 1.22 if style_id == "MULTI_RING" else 1.16
+            rim_collar = g.ramp_range(b, 0.99, collar_hi, [
+                (0.99, 0.98), (1.13, 0.94), (collar_mid, 0.65), (collar_hi, 0.0),
+            ], "日光紧致光环衬底")
+        j_back_w = 0.35 if style_id == "SPLIT" else 0.95
+        fil_dens = g.clamp01(m("ADD",
+                               m("MULTIPLY", j_vis, j_back_w),
+                               m("ADD", m("MULTIPLY", inner_prof, 0.45), rim_collar)))
+        alpha_acc = m("MULTIPLY", fil_dens, g.clamp01(m("MULTIPLY", fil_str, 2.00)))
+    return fil_em, alpha_acc, tint_col
 
 
 def sphere_core_starfield(g, b, align, cross, ctx, nebula_image=None, style_id=None):
@@ -1951,26 +1739,24 @@ def style_multi_ring(g, ctx):
 
 def style_accretion(g, ctx):
     """吸积光带: crisp photon inner ring + dark moat + flowing orbital strand band
-    with widened seeded width/thick-side, strand density/twist, hotter side & warm hue phase."""
+    with seeded width, strand density/twist, hotter side & warm hue phase."""
     m, v = g.scalar, g.vector
     b, align, cross, radial_dir = ctx["b"], ctx["align"], ctx["cross"], ctx["radial_dir"]
     thickness, is_custom = ctx["thickness"], ctx["is_custom"]
     main_col, glow_col = ctx["main_col"], ctx["glow_col"]
     p1, p2, p3, p4, var_c = ctx["p1"], ctx["p2"], ctx["p3"], ctx["p4"], ctx["var_c"]
-    lobe_ph, rim_ph2 = ctx["lobe_ph"], ctx["rim_ph2"]
+    rim_ph2 = ctx["rim_ph2"]
 
     t = m("MAXIMUM", thickness, .15)
     inner_d = m("DIVIDE", m("SUBTRACT", b, 1.008), t)
     photon = g.lobe(inner_d, .0048, "光子内细环")
     photon_glow = g.lobe(inner_d, .014, "光子内环柔光")
 
-    # Seeded thick side & overall band width (0.72x .. 1.38x)
+    # The seed sets the width. The ring angle moves the bright side around that same circular band.
     theta_a = m("ARCTAN2", cross, align)
-    thick_side = m("COSINE", m("SUBTRACT", theta_a, lobe_ph))
     hot_side = m("COSINE", m("SUBTRACT", theta_a, rim_ph2))
     w_var = m("ADD", 1.04, m("MULTIPLY", p4, 0.34))
-    ecc = m("ADD", 0.16, m("MULTIPLY", m("ABSOLUTE", p1), 0.12))
-    band_w = m("MULTIPLY", m("MULTIPLY", m("ADD", .35, m("MULTIPLY", ecc, thick_side)), w_var), m("MINIMUM", t, 2.2))
+    band_w = m("MULTIPLY", m("MULTIPLY", 0.35, w_var), m("MINIMUM", t, 2.2))
     u = m("DIVIDE", m("SUBTRACT", b, 1.055), band_w)
     orbit = v("ADD", v("SCALE", radial_dir, 1.25), v("SCALE", var_c, 0.38))
 
@@ -2437,15 +2223,11 @@ def build_core_shader(g, style_id, scheme_mode="SPECTRAL", shell_role="CARRIER",
 
     fil_alpha = None
     fil_tint_col = None
-    if (filament_on or starfield_on) and is_carrier:
+    if filament_on and is_carrier:
         root = 1.008 if style_id == "ACCRETION" else (1.16 if style_id == "MULTI_RING" else base_r)
         reach = 0.76 if style_id == "ACCRETION" else (0.74 if style_id == "MULTI_RING" else 0.60)
-        fil_em, fil_alpha, fil_tint_col = filament_and_starfield_emission(
-            g, style_id, ctx, root, reach, is_outline=False,
-            filament_on=filament_on, starfield_on=starfield_on, nebula_image=nebula_image,
-        )
-        if fil_em is not None:
-            combined = v("ADD", combined, fil_em)
+        fil_em, fil_alpha, fil_tint_col = filament_emission(g, style_id, ctx, root, reach)
+        combined = v("ADD", combined, fil_em)
         # Let 分色细弧 locally darken bright daylight skies behind each thin arc so arcs POP in daylight too!
         if arc_em_for_backing is not None and fil_tint_col is not None:
             arc_luma = m("MAXIMUM", v("DOT_PRODUCT", arc_em_for_backing, (0.2126, 0.7152, 0.0722)), 0.0)
@@ -2724,8 +2506,8 @@ def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_
     eff_rb = bool(rainbow_on) and not (style_id == "SPLIT" and scheme_mode == "SPECTRAL")
     eff_iv = bool(inst_var_on)
     eff_filament = bool(filament_on) and shell_role == "CARRIER"
-    eff_stars = bool(starfield_on)
-    neb_img = resolve_nebula_image(nebula_image) if (eff_filament or eff_stars) else None
+    eff_stars = bool(starfield_on) and shell_role == "CONTACT"
+    neb_img = resolve_nebula_image(nebula_image) if eff_stars else None
 
     key_str = "|".join([
         style_id, scheme_mode, shell_role,
@@ -3683,7 +3465,7 @@ def merge_distance(g, count, position, ray=None, projected_only=False):
 
 def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
                               split_arcs=True, arc_gap_on=False, gravity_on=False, rainbow_on=False,
-                              filament_on=False, starfield_on=False, nebula_image=None, merge_count=0):
+                              filament_on=False, merge_count=0):
     """Additive transparent emission (plus optional gentle gravity refraction) on the outer halo shell."""
     m, v = g.scalar, g.vector
     is_custom = (scheme_mode == "CUSTOM")
@@ -3826,10 +3608,7 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
         ctx["filament_strength"] = g.attribute(P.FILAMENT_ATTR)
         ctx["filament_reach"] = g.attribute(P.FILAMENT_REACH_ATTR)
         ctx["filament_height"] = distance if merge_count else ndotv
-    if starfield_on:
-        ctx["starfield_strength"] = g.attribute(P.STARFIELD_ATTR)
-
-    if style_id == "THIN_EDGE" and (filament_on or starfield_on or merge_count):
+    if style_id == "THIN_EDGE" and (filament_on or merge_count):
         # Thin-edge outline draws its rim and optional arcs on the core.
         em_col = None
         base_r = 1.02
@@ -3989,7 +3768,7 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
     else:
         base_pass = trans
 
-    if filament_on or starfield_on:
+    if filament_on:
         root = 1.08 if style_id == "CONCENTRIC" else (1.02 if style_id == "ACCRETION" else base_r)
         if merge_split:
             # Express the merged offsets in the original sphere shader's units.
@@ -3999,10 +3778,8 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
         else:
             filament_ctx, filament_root = ctx, root
             reach = 0.36 if style_id == "CONCENTRIC" else max(0.28, min(0.58, 1.0 + 0.90 * b_span - root))
-        filament, fil_alpha, fil_tint_col = filament_and_starfield_emission(
+        filament, fil_alpha, fil_tint_col = filament_emission(
             g, style_id, filament_ctx, filament_root, reach, is_outline=not merge_split,
-            filament_on=filament_on, starfield_on=starfield_on, nebula_image=nebula_image,
-            use_nebula_image=not merge_count,
         )
         use_outline_backing = (style_id in ("SPLIT", "ACCRETION", "MULTI_RING")) and (fil_tint_col is not None) and not isinstance(fil_alpha, float)
         if merge_split and split_arc_em is not None and use_outline_backing:
@@ -4041,17 +3818,14 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
 
 def shared_outline_halo_material(style_id="SPLIT", scheme_mode="SPECTRAL",
                                  split_arcs=True, arc_gap_on=False, gravity_on=False, rainbow_on=False,
-                                 filament_on=False, starfield_on=False, nebula_image=None, merge_count=0):
-    """Return cached lean outer halo shell material for an outline-mode object."""
-    filament_only = (bool(filament_on) or bool(starfield_on) or bool(merge_count)) and style_id == "THIN_EDGE"
+                                 filament_on=False, merge_count=0):
+    """Return the procedural outer halo shell material for an outline-mode object."""
+    filament_only = (bool(filament_on) or bool(merge_count)) and style_id == "THIN_EDGE"
     eff_arcs = bool(split_arcs) and not filament_only
     eff_gap = bool(eff_arcs and arc_gap_on)
     eff_grav = bool(gravity_on)
     eff_rb = bool(rainbow_on) and not filament_only and not (style_id == "SPLIT" and scheme_mode == "SPECTRAL")
     eff_fil = bool(filament_on)
-    # The merge core owns the selected nebula. Its outer shell is procedural.
-    eff_stars = bool(starfield_on) and not merge_count
-    neb_img = resolve_nebula_image(nebula_image) if not merge_count and (eff_fil or eff_stars) else None
     key_str = "|".join([
         "OUTLINE_HALO", style_id, scheme_mode,
         ("AG" if eff_gap else "A1") if eff_arcs else "A0",
@@ -4060,16 +3834,10 @@ def shared_outline_halo_material(style_id="SPLIT", scheme_mode="SPECTRAL",
     ])
     if eff_fil:
         key_str += "|FILAMENT084"
-    if eff_stars:
-        key_str += "|STARS084"
     if merge_count:
         key_str += f"|MERGE0810:{merge_count}"
-    if neb_img is not None:
-        key_str += f"|NEB:{neb_img.name}"
     for mat in bpy.data.materials:
         if mat.library is None and mat.get(P.MATERIAL_KEY_TAG) == key_str:
-            if neb_img is not None:
-                _set_nebula_image_in_tree(mat.node_tree, neb_img)
             return mat
 
     style_label = P.STYLE_LABELS.get(style_id, style_id)
@@ -4084,8 +3852,6 @@ def shared_outline_halo_material(style_id="SPLIT", scheme_mode="SPECTRAL",
         flags.append("引力")
     if eff_fil:
         flags.append("外扩光丝")
-    if eff_stars:
-        flags.append("星空")
     suffix = ("·" + "+".join(flags)) if flags else ""
     version = "0.8.7"
     label = f"黑洞 · 轮廓外壳 · {style_label}{suffix} {version}"
@@ -4096,7 +3862,7 @@ def shared_outline_halo_material(style_id="SPLIT", scheme_mode="SPECTRAL",
     g.node("NodeGroupOutput", "表面", [(0, build_outline_halo_shader(
         g, style_id=style_id, scheme_mode=scheme_mode,
         split_arcs=eff_arcs, arc_gap_on=eff_gap, gravity_on=eff_grav, rainbow_on=eff_rb,
-        filament_on=eff_fil, starfield_on=eff_stars, nebula_image=neb_img, merge_count=merge_count,
+        filament_on=eff_fil, merge_count=merge_count,
     ))])
 
     mat = bpy.data.materials.new(label)

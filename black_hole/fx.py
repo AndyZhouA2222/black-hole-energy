@@ -2009,20 +2009,15 @@ def create_outline_haze(context, target_obj, char_r, ctr, collection=None):
 
 
 def sync_outline_sampling_values(target_obj, halo=None):
+    if not target_obj.get(P.MERGE_GROUP_TAG):
+        return
     if halo is None:
         halo = next((c for c in target_obj.children if c.get(P.ROLE) == "outline_halo"), None)
         if halo is None:
             return
-    dirty = False
-    keys = (P.NEBULA_U, P.NEBULA_V, P.NEBULA_SCALE)
-    if target_obj.get(P.MERGE_GROUP_TAG):
-        keys += (P.STAR_POINTS,)
-    for key in keys:
-        val = getattr(target_obj, key)
-        if halo.get(key) != val:
-            halo[key] = val
-            dirty = True
-    if dirty:
+    strength = getattr(target_obj, P.STAR_POINTS)
+    if halo.get(P.STAR_POINTS) != strength:
+        halo[P.STAR_POINTS] = strength
         halo.update_tag()
 
 
@@ -2035,9 +2030,8 @@ def sync_outline_halo(target_obj, gravity_on=False):
     style_id = getattr(target_obj, "bh_ring_style", "SPLIT")
     filament_strength = float(getattr(target_obj, "bh_filaments", 0.0))
     filament_reach = float(getattr(target_obj, "bh_filament_reach", P.DEFAULT_FILAMENT_REACH))
-    starfield_strength = float(getattr(target_obj, "bh_starfield", 0.0))
     merge_count = int(halo.get(P.MERGE_FIELD, 0))
-    enabled = (style_id != "THIN_EDGE" or filament_strength > 0.0 or starfield_strength > 0.0
+    enabled = (style_id != "THIN_EDGE" or filament_strength > 0.0
                or (merge_count and getattr(target_obj, P.STAR_POINTS) > 0.0))
     if target_obj.get(P.MERGE_GROUP_TAG):
         enabled = enabled and target_obj.bh_merge_enabled and target_obj.bh_merge_amount > 0.0
@@ -2092,7 +2086,6 @@ def sync_outline_halo(target_obj, gravity_on=False):
         (P.RAINBOW_RIM_ATTR, float(target_obj.get(P.RAINBOW_RIM_ATTR, 0.0))),
         (P.FILAMENT_ATTR, filament_strength),
         (P.FILAMENT_REACH_ATTR, filament_reach),
-        (P.STARFIELD_ATTR, starfield_strength),
         (P.VAR_A_ATTR, tuple(target_obj.get(P.VAR_A_ATTR, (0.0, 1.0, 0.0)))),
         (P.VAR_B_ATTR, tuple(target_obj.get(P.VAR_B_ATTR, (0.0, 0.0, 0.0)))),
         (P.VAR_C_ATTR, tuple(target_obj.get(P.VAR_C_ATTR, (0.0, 0.0, 0.0)))),
@@ -2110,9 +2103,6 @@ def sync_outline_halo(target_obj, gravity_on=False):
                 halo[k] = val
                 dirty = True
 
-    neb_img = getattr(target_obj, "bh_nebula_image", None)
-    if neb_img is not None and neb_img.name not in bpy.data.images:
-        neb_img = None
     mat = S.shared_outline_halo_material(
         style_id=style_id,
         scheme_mode=getattr(target_obj, "bh_color_scheme", "SPECTRAL"),
@@ -2121,8 +2111,6 @@ def sync_outline_halo(target_obj, gravity_on=False):
         gravity_on=bool(gravity_on),
         rainbow_on=(float(getattr(target_obj, "bh_rainbow_rim", 0.0)) > 1e-4),
         filament_on=filament_strength > 0.0,
-        starfield_on=starfield_strength > 0.0,
-        nebula_image=neb_img,
         merge_count=merge_count,
     )
     dirty |= _set_gn_material(halo, "材质", mat)

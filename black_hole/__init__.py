@@ -2,11 +2,11 @@
 camera-aware disc clearance, smooth noise-free outline halo shells & FX, rainbow rim accent (彩边强度),
 per-seed nebula variation & swappable nebula image (星云图), balanced 360° halo & copper J accretion,
 analytic metaball merging with shape-following outer optics (融合), array/mirror copies (阵列/镜像),
-and collection management for 黑洞能源 0.8.12."""
+and collection management for 黑洞能源 0.8.13."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 8, 12),
+    "version": (0, 8, 13),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
     "description": "多预设黑洞、贴球分色细弧、全圆光丝、融球融合、物体消散与任意物体轮廓光环",
@@ -430,17 +430,6 @@ def _on_nebula_image_update(obj, context):
         if GRP.is_merge_group(obj):
             if obj.material_slots and obj.material_slots[0].material is not None:
                 FX._set_gn_material(obj, "材质", obj.material_slots[0].material)
-            obj.update_tag()
-            return
-        for ch in obj.children:
-            if ch.get(ROLE) == "outline_halo" and ch.data and len(ch.data.materials) > 0:
-                old_hm = ch.data.materials[0]
-                if old_hm is not None:
-                    new_hm = S.swap_nebula_image_on_material(old_hm, neb_img, owner_objs=(ch,))
-                    if new_hm != old_hm:
-                        ch.data.materials[0] = new_hm
-                        FX._set_gn_material(ch, "材质", new_hm)
-                    ch.update_tag()
         obj.update_tag()
         return
 
@@ -1567,7 +1556,7 @@ class BLACKHOLE_PT_style_panel(bpy.types.Panel):
         fil_col.prop(obj, "bh_filament_reach", text="光丝范围", slider=True)
         layout.prop(obj, "bh_starfield", text="星空", slider=True)
         nebula = layout.column(align=True)
-        nebula.enabled = obj.bh_starfield > 0.0 or (obj.bh_filaments > 0.0 and not GRP.is_merge_group(obj))
+        nebula.enabled = obj.bh_starfield > 0.0
         neb_split = nebula.split(factor=0.34, align=True)
         neb_split.label(text="星云图")
         neb_split.template_ID(obj, "bh_nebula_image", open="image.open")
@@ -1706,10 +1695,10 @@ _OBJECT_PROPS = (
         min=0.0, max=1.0, default=P.DEFAULT_STARFIELD, subtype="FACTOR", update=_on_param_update)),
     ("bh_nebula_image", lambda: PointerProperty(
         name="星云图",
-        description="外扩星云散边与伪星空使用的星云/星空贴图（支持 PNG/JPG/EXR/HDR，留空自动使用内置星云图，非无缝图自动镜像防接缝，高动态范围图自动柔膝压限防过曝）",
+        description="主环内暗核的星云/星空贴图（支持 PNG/JPG/EXR/HDR，留空使用内置星云图）",
         type=bpy.types.Image, update=_on_nebula_image_update)),
     (P.NEBULA_U, lambda: FloatProperty(
-        name="星云位置 U", description="沿光环移动星云图", min=-1.0, max=1.0,
+        name="星云位置 U", description="沿贴图 U 方向移动暗核星云的取样", min=-1.0, max=1.0,
         default=0.0, update=_on_shader_value_update)),
     (P.NEBULA_V, lambda: FloatProperty(
         name="星云位置 V", description="径向或纵向移动星云图", min=-1.0, max=1.0,
