@@ -2,11 +2,11 @@
 camera-aware disc clearance, smooth noise-free outline halo shells & FX, rainbow rim accent (彩边强度),
 per-seed nebula variation & swappable nebula image (星云图), balanced 360° halo & copper J accretion,
 analytic metaball merging with shape-following outer optics (融合), array/mirror copies (阵列/镜像),
-and collection management for 黑洞能源 0.8.15."""
+and collection management for 黑洞能源 0.8.16."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 8, 15),
+    "version": (0, 8, 16),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
     "description": "多预设黑洞、贴球分色细弧、全圆光丝、融球融合、物体消散与任意物体轮廓光环",
@@ -264,7 +264,7 @@ def sync_outline_object(obj, force_full=False):
         split_arcs=(bool(obj.bh_split_arcs) and obj.bh_ring_style == "THIN_EDGE"),
         crystal=bool(obj.bh_crystal),
         crystal_images=S.crystal_images_for_object(obj),
-        crystal_flow=obj.bh_crystal_flow,
+        crystal_flow=S.crystal_flow_for_object(obj),
         surf_type=obj.bh_surface_type,
         surface_image=active_img,
         use_smooth_attr=GRP.is_merge_group(obj),
@@ -479,6 +479,18 @@ def _on_shader_value_update(obj, context):
         scene = getattr(context, "scene", None)
         if scene:
             GRP.sync_source_sampling_values(obj, scene)
+
+
+def _on_crystal_workload_update(obj, context):
+    if _APPLYING_PRESET or not (is_v080(obj) or is_outline_v080(obj)):
+        return
+    if obj.bh_crystal and obj.bh_crystal_flow in P.CRYSTAL_ACTIVITY_FLOWS:
+        material = obj.material_slots[0].material if obj.material_slots else None
+        key = material.get(P.MATERIAL_KEY_TAG, "").split("|") if material else ()
+        if S.crystal_flow_for_object(obj) not in key:
+            _on_param_update(obj, context)
+            return
+    _on_shader_value_update(obj, context)
 
 
 def _on_merge_update(obj, context):
@@ -1621,7 +1633,7 @@ class BLACKHOLE_PT_style_panel(bpy.types.Panel):
             motion.prop(obj, P.CRYSTAL_SPEED)
             if flow in {"SLIDE", "WATER"}:
                 motion.prop(obj, P.CRYSTAL_FLOW_ANGLE)
-            if flow in {"CRAWL", "WATER"}:
+            if flow in P.CRYSTAL_ACTIVITY_FLOWS:
                 motion.prop(obj, P.CRYSTAL_ACTIVITY, slider=True)
             motion.prop(obj, P.CRYSTAL_ANIM)
             time = motion.row(align=True)
@@ -1754,7 +1766,7 @@ _OBJECT_PROPS = (
         min=0.25, max=8.0, default=1.0, update=_on_shader_value_update)),
     (P.CRYSTAL_RELIEF, lambda: FloatProperty(
         name="隆起强度", description="调节晶面凸起和棱边受光",
-        min=0.0, max=1.0, default=0.0, subtype="FACTOR", update=_on_shader_value_update)),
+        min=0.0, max=1.0, default=0.0, subtype="FACTOR", update=_on_crystal_workload_update)),
     (P.CRYSTAL_COVERAGE, lambda: FloatProperty(
         name="覆盖范围", description="从晶体位置向外扩展。0 隐藏晶体，1 覆盖整个表面",
         min=0.0, max=1.0, default=1.0, subtype="FACTOR", update=_on_shader_value_update)),
@@ -1763,7 +1775,7 @@ _OBJECT_PROPS = (
         size=3, min=-1.0, max=1.0, default=(0.0, -1.0, 0.0), subtype="DIRECTION", update=_on_shader_value_update)),
     (P.CRYSTAL_ACTIVITY, lambda: FloatProperty(
         name="活性", description="控制纹理流动、边缘起伏和细微隆起的幅度",
-        min=0.0, max=1.0, default=0.0, subtype="FACTOR", update=_on_shader_value_update)),
+        min=0.0, max=1.0, default=0.0, subtype="FACTOR", update=_on_crystal_workload_update)),
     (P.CRYSTAL_FLOW, lambda: EnumProperty(
         name="流动方式", items=P.CRYSTAL_FLOW_MODES, default=P.DEFAULT_CRYSTAL_FLOW, update=_on_param_update)),
     (P.CRYSTAL_SPEED, lambda: FloatProperty(
