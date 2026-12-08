@@ -2,11 +2,11 @@
 camera-aware disc clearance, smooth noise-free outline halo shells & FX, rainbow rim accent (彩边强度),
 per-seed nebula variation & swappable nebula image (星云图), balanced 360° halo & copper J accretion,
 analytic metaball merging with shape-following outer optics (融合), array/mirror copies (阵列/镜像),
-and collection management for 黑洞能源 0.8.11."""
+and collection management for 黑洞能源 0.8.12."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 8, 11),
+    "version": (0, 8, 12),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
     "description": "多预设黑洞、贴球分色细弧、全圆光丝、融球融合、物体消散与任意物体轮廓光环",
