@@ -2,11 +2,11 @@
 camera-aware disc clearance, smooth noise-free outline halo shells & FX, rainbow rim accent (彩边强度),
 per-seed nebula variation & swappable nebula image (星云图), balanced 360° halo & copper J accretion,
 analytic metaball merging with shape-following outer optics (融合), array/mirror copies (阵列/镜像),
-and collection management for 黑洞能源 0.8.9."""
+and collection management for 黑洞能源 0.8.10."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 8, 9),
+    "version": (0, 8, 10),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
     "description": "多预设黑洞、贴球分色细弧、全圆光丝、融球融合、物体消散与任意物体轮廓光环",
@@ -420,8 +420,11 @@ def _on_nebula_image_update(obj, context):
                 nm = S.swap_nebula_image_on_material(slot.material, neb_img, owner_objs=(obj,))
                 if nm != slot.material:
                     slot.material = nm
-        if GRP.is_merge_group(obj) and obj.material_slots and obj.material_slots[0].material is not None:
-            FX._set_gn_material(obj, "材质", obj.material_slots[0].material)
+        if GRP.is_merge_group(obj):
+            if obj.material_slots and obj.material_slots[0].material is not None:
+                FX._set_gn_material(obj, "材质", obj.material_slots[0].material)
+            obj.update_tag()
+            return
         for ch in obj.children:
             if ch.get(ROLE) == "outline_halo" and ch.data and len(ch.data.materials) > 0:
                 old_hm = ch.data.materials[0]
@@ -1540,7 +1543,7 @@ class BLACKHOLE_PT_style_panel(bpy.types.Panel):
         fil_col.prop(obj, "bh_filament_reach", text="光丝范围", slider=True)
         layout.prop(obj, "bh_starfield", text="星空", slider=True)
         nebula = layout.column(align=True)
-        nebula.enabled = (obj.bh_filaments > 0.0) or (obj.bh_starfield > 0.0)
+        nebula.enabled = obj.bh_starfield > 0.0 or (obj.bh_filaments > 0.0 and not GRP.is_merge_group(obj))
         neb_split = nebula.split(factor=0.34, align=True)
         neb_split.label(text="星云图")
         neb_split.template_ID(obj, "bh_nebula_image", open="image.open")
@@ -1858,6 +1861,8 @@ def _reconcile_scene(scene, updates=()):
         for obj in scene.objects:
             if not (is_v080(obj) or is_outline_v080(obj)):
                 continue
+            if "RESTORE" in updates and GRP.is_merge_group(obj):
+                sync_outline_object(obj)
             if "MATERIAL" in updates and obj.bh_debris and obj.bh_debris_material is None:
                 FX.sync_debris_material(obj)
             if "IMAGE" in updates and (obj.bh_filaments > 0.0 or obj.bh_starfield > 0.0):

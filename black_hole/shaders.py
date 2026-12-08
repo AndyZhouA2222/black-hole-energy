@@ -762,7 +762,7 @@ def _eval_rainbow_fringe(g, d_rad, u_ang, strength, width=1.0, label="彩虹描�
 
 def filament_and_starfield_emission(g, style_id, ctx, root, reach,
                                     is_outline=False, filament_on=True, starfield_on=False,
-                                    nebula_image=None):
+                                    nebula_image=None, *, use_nebula_image=True):
     """J+A outer filament band, J faint cool inner arc, per-seed varied swappable nebula fringe
     and chroma-preserving daylight backing.
     Returns (em_add, alpha_absorb, tint_col)."""
@@ -776,7 +776,9 @@ def filament_and_starfield_emission(g, style_id, ctx, root, reach,
 
     # On outline shells for wide secondary styles (CONCENTRIC/LAYERED/THIN_EDGE) with starfield OFF,
     # skip image lookup & daylight backing to keep Torus worst-case strictly < 300 ms!
-    use_a_tex = (not is_outline) or starfield_on or (style_id in ("SPLIT", "ACCRETION", "MULTI_RING"))
+    use_a_tex = use_nebula_image and (
+        not is_outline or starfield_on or style_id in ("SPLIT", "ACCRETION", "MULTI_RING")
+    )
     use_backing = (not is_outline) or (style_id in ("SPLIT", "ACCRETION", "MULTI_RING"))
 
     # 0.8.4: Full-360° balanced halo with mild 1.5–1.7× brighter side (rotated by 光环位置, varied by 变化).
@@ -1590,30 +1592,24 @@ def shared_surface_fx_group(surf_type="CONTOUR", surface_image=None):
     return tree
 
 
-def style_split(g, ctx):
-    """分色光环: dominant hot magenta/pink-flanked white-core rim + inner ring & strand band."""
+def split_rim_emission(g, ctx, radial):
+    """Shade the white core and its saturated shoulders at the main ring."""
     m, v = g.scalar, g.vector
-    b, align, ux, uy, radial_dir = ctx["b"], ctx["align"], ctx["ux"], ctx["uy"], ctx["radial_dir"]
-    thickness, is_custom = ctx["thickness"], ctx["is_custom"]
+    ux, uy = ctx["ux"], ctx["uy"]
     main_col, glow_col = ctx["main_col"], ctx["glow_col"]
-
-    t = m("MAXIMUM", thickness, .05)
-    radial = m("DIVIDE", m("SUBTRACT", b, P.CREST), t)
 
     fil_on = ctx.get("filament_strength") is not None
     core_w = g.lobe(radial, .0024 if fil_on else .0046, "炽白主芯")
     out_lip = g.lobe(m("SUBTRACT", radial, .0062 if fil_on else .0085), .0070 if fil_on else .0092, "外侧高饱和品红边")
     in_lip = g.lobe(m("ADD", radial, .0056 if fil_on else .0075), .0064 if fil_on else .0082, "内缘高饱和品红边")
 
-    if is_custom:
+    if ctx["is_custom"]:
         core_rgb = hot_core_color(g, main_col, .24 if fil_on else .62)
         out_rgb = main_col
         in_rgb = glow_col
         halo_near_col = v("SCALE", glow_col, 3.2 if fil_on else 6.6)
         halo_far_col = v("SCALE", glow_col, 0.52 if fil_on else 1.45)
         haze_col = v("SCALE", glow_col, 0.90 if fil_on else 1.65)
-        s_hi = hot_core_color(g, main_col, .35)
-        s_lo = v("SCALE", glow_col, .42)
     else:
         u_rim = m("FRACT", m("ADD", m("ADD", m("DIVIDE", m("ARCTAN2", ux, uy), 2.0 * math.pi), 0.5), ctx["arc_hue_phase"]))
         rim_drift = g.ramp(u_rim, [
@@ -1632,8 +1628,6 @@ def style_split(g, ctx):
         halo_near_col = v("SCALE", g.mix_vec(0.32, rim_drift, (1.00, 0.010, 0.42)), 3.4 if fil_on else 7.0)
         halo_far_col = v("SCALE", g.mix_vec(0.45, rim_drift, (1.00, 0.012, 0.44)), 0.55 if fil_on else 1.55)
         haze_col = (0.90, .018, 0.72) if fil_on else (1.65, .04, 1.25)
-        s_hi = (1.38, .52, .99)
-        s_lo = (.23, .014, .35)
 
     total = v("SCALE", core_rgb, m("MULTIPLY", 6.8 if fil_on else 17.5, core_w))
     total = v("ADD", total, v("SCALE", out_rgb, m("MULTIPLY", 7.2 if fil_on else 11.2, out_lip)))
@@ -1652,6 +1646,25 @@ def style_split(g, ctx):
     haze = g.ramp(m("DIVIDE", inside_dist, .090),
                   [(0, 1), (.18, .58), (.42, .18), (.74, .030), (1, 0)], "内侧品红紫晕")
     total = v("ADD", total, v("SCALE", haze_col, haze))
+    return total
+
+
+def style_split(g, ctx):
+    """分色光环: dominant hot magenta/pink-flanked white-core rim + inner ring & strand band."""
+    m, v = g.scalar, g.vector
+    b, align, radial_dir = ctx["b"], ctx["align"], ctx["radial_dir"]
+    is_custom = ctx["is_custom"]
+    main_col, glow_col = ctx["main_col"], ctx["glow_col"]
+    t = m("MAXIMUM", ctx["thickness"], .05)
+    radial = m("DIVIDE", m("SUBTRACT", b, P.CREST), t)
+    total = split_rim_emission(g, ctx, radial)
+
+    if is_custom:
+        s_hi = hot_core_color(g, main_col, .35)
+        s_lo = v("SCALE", glow_col, .42)
+    else:
+        s_hi = (1.38, .52, .99)
+        s_lo = (.23, .014, .35)
 
     ring = inner_ring_emission(g, b, is_custom, main_col)
     width = m("ADD", P.BAND_WIDTH, m("MULTIPLY", P.WIDTH_VARIATION, align))
@@ -3291,6 +3304,9 @@ def build_outline_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs
         rim_em = v("SCALE", core_rgb, m("MULTIPLY", 18.5, core_w))
         rim_em = v("ADD", rim_em, v("SCALE", lip_rgb, m("MULTIPLY", 11.0, lip_w)))
         rim_em = v("ADD", rim_em, v("SCALE", halo_rgb, m("MULTIPLY", 3.4, halo_w)))
+        if use_smooth_attr:
+            # The merge shell supplies the sharp main ring. Leave only a little inner colour here.
+            rim_em = v("SCALE", halo_rgb, m("MULTIPLY", 0.9, halo_w))
         core_mask = core_w
 
     # Optional 分色细弧 parallel flowing secondary arc along the outline (varied per seed!)
@@ -3433,7 +3449,7 @@ def shared_outline_material(style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs
     if eff_stars:
         key_str += f"|STARS084|NEB:{neb_img.name}"
     if eff_sm:
-        key_str += "|MERGE089"
+        key_str += "|MERGE0810" if style_id == "SPLIT" else "|MERGE089"
     for mat in bpy.data.materials:
         if mat.library is None and mat.get(P.MATERIAL_KEY_TAG) == key_str:
             if surface_image is not None and eff_surf in ("TEXTURE", "LASER"):
@@ -3565,6 +3581,7 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
     """Additive transparent emission (plus optional gentle gravity refraction) on the outer halo shell."""
     m, v = g.scalar, g.vector
     is_custom = (scheme_mode == "CUSTOM")
+    merge_split = bool(merge_count) and style_id == "SPLIT"
 
     geo = g.node("ShaderNodeNewGeometry", "外壳几何")
     lp = g.node("ShaderNodeLightPath", "外壳光路")
@@ -3611,7 +3628,8 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
     if merge_count:
         distance = merge_distance(g, merge_count, geo.outputs["Position"], i_w)
         b_eff = m("ADD", 1.0, distance)
-        in_gate = g.smoothstep01(distance, -0.004, 0.024)
+        inner_fade = 0.008 if merge_split else 0.024
+        in_gate = g.smoothstep01(distance, -0.004, inner_fade)
         scale = m("MAXIMUM", 1.0, g.attribute(P.FILAMENT_REACH_ATTR)) if filament_on else 1.0
         out_gate = g.smootherstep_inv(m("DIVIDE", distance, scale), b_span * 1.12, b_span * 1.50)
         shell_gate = m("MULTIPLY", in_gate, out_gate)
@@ -3762,6 +3780,11 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
         aura = g.ramp_range(b_eff, 1.00, 1.56, [(1.00, 0.95), (1.16, 0.58), (1.36, 0.18), (1.56, 0.0)], "轮廓多环柔光")
         em_col = v("ADD", em_col, v("SCALE", a_col, m("MULTIPLY", aura, 1.0 if merge_count else 3.2)))
         base_r = 1.05
+    elif merge_split:
+        base_r = 1.008
+        t = m("MAXIMUM", thickness, 0.05)
+        radial = m("DIVIDE", m("MULTIPLY", m("SUBTRACT", b_eff, base_r), P.VISIBLE), t)
+        em_col = split_rim_emission(g, ctx, radial)
     else:
         # SPLIT (能源穹顶 / 分色光环): vivid magenta/spectral main outer glow hugging silhouette
         t = m("MAXIMUM", thickness, 0.15)
@@ -3795,6 +3818,7 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
         em_col = v("ADD", em_col, _eval_rainbow_fringe(g, d_rb, u_rb, rb_str, 1.15, "外壳主彩边"))
 
     # Optional 分色细弧 (exact shared_split_arcs_group; reused in SPECTRAL mode for 彩边强度!)
+    split_arc_em = None
     if split_arcs or eff_rb_layer:
         sx_w = v("LENGTH", g.transform((1.0, 0.0, 0.0), "OBJECT", "WORLD", "VECTOR"))
         obj_r_w = m("MAXIMUM", m("MULTIPLY", char_local, sx_w), 1e-4)
@@ -3818,6 +3842,7 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
             if is_energy_dome_spec:
                 arc_out = v("SCALE", arc_out, rb_str)
             em_col = v("ADD", em_col, arc_out)
+            split_arc_em = arc_out
         elif eff_rb_layer:
             arc_gain_map = {"MULTI_RING": 1.65, "ACCRETION": 0.95, "CONCENTRIC": 0.90}
             arc_gain = arc_gain_map.get(style_id, 1.05)
@@ -3860,12 +3885,23 @@ def build_outline_halo_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL",
 
     if filament_on or starfield_on:
         root = 1.08 if style_id == "CONCENTRIC" else (1.02 if style_id == "ACCRETION" else base_r)
-        reach = 0.36 if style_id == "CONCENTRIC" else max(0.28, min(0.58, 1.0 + 0.90 * b_span - root))
+        if merge_split:
+            # Express the merged offsets in the original sphere shader's units.
+            sphere_b = m("ADD", P.CREST, m("MULTIPLY", m("SUBTRACT", b_eff, root), P.VISIBLE))
+            filament_ctx, filament_root = dict(ctx, b=sphere_b), P.CREST
+            reach = 0.60
+        else:
+            filament_ctx, filament_root = ctx, root
+            reach = 0.36 if style_id == "CONCENTRIC" else max(0.28, min(0.58, 1.0 + 0.90 * b_span - root))
         filament, fil_alpha, fil_tint_col = filament_and_starfield_emission(
-            g, style_id, ctx, root, reach, is_outline=True,
+            g, style_id, filament_ctx, filament_root, reach, is_outline=not merge_split,
             filament_on=filament_on, starfield_on=starfield_on, nebula_image=nebula_image,
+            use_nebula_image=not merge_count,
         )
         use_outline_backing = (style_id in ("SPLIT", "ACCRETION", "MULTI_RING")) and (fil_tint_col is not None) and not isinstance(fil_alpha, float)
+        if merge_split and split_arc_em is not None and use_outline_backing:
+            arc_luma = m("MAXIMUM", v("DOT_PRODUCT", split_arc_em, (0.2126, 0.7152, 0.0722)), 0.0)
+            fil_alpha = m("MAXIMUM", fil_alpha, g.clamp01(m("MULTIPLY", arc_luma, 0.65)))
         if not is_custom and use_outline_backing:
             filament = apply_spectral_hs(g, filament, hue_shift_spec, sat_scale_spec)
         filament_sh = g.shader("Emission", "外扩光丝发光", v("SCALE", filament, shell_gain), 1.0)
@@ -3907,8 +3943,9 @@ def shared_outline_halo_material(style_id="SPLIT", scheme_mode="SPECTRAL",
     eff_grav = bool(gravity_on)
     eff_rb = bool(rainbow_on) and not filament_only and not (style_id == "SPLIT" and scheme_mode == "SPECTRAL")
     eff_fil = bool(filament_on)
-    eff_stars = bool(starfield_on)
-    neb_img = resolve_nebula_image(nebula_image) if (eff_fil or eff_stars) else None
+    # The merge core owns the selected nebula. Its outer shell is procedural.
+    eff_stars = bool(starfield_on) and not merge_count
+    neb_img = resolve_nebula_image(nebula_image) if not merge_count and (eff_fil or eff_stars) else None
     key_str = "|".join([
         "OUTLINE_HALO", style_id, scheme_mode,
         ("AG" if eff_gap else "A1") if eff_arcs else "A0",
@@ -3920,7 +3957,7 @@ def shared_outline_halo_material(style_id="SPLIT", scheme_mode="SPECTRAL",
     if eff_stars:
         key_str += "|STARS084"
     if merge_count:
-        key_str += f"|MERGE089:{merge_count}"
+        key_str += f"|MERGE0810:{merge_count}"
     if neb_img is not None:
         key_str += f"|NEB:{neb_img.name}"
     for mat in bpy.data.materials:
