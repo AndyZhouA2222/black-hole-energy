@@ -9,7 +9,7 @@ _REF_BLEND = _ASSETS_DIR / "bh_refs_082.blend"
 _A_STARS_FILE = _ASSETS_DIR / "a_stars_nebula.png"
 _A_STARS_IMG_NAME = "BH_A_Stars_Nebula_082"
 MATERIAL_REVISION = "0813"
-CRYSTAL_MATERIAL_REVISION = "CRYSTAL0814"
+CRYSTAL_MATERIAL_REVISION = "CRYSTAL0815"
 _NEBULA_TEX_LABELS = {
     "暗核A星云",
     "暗核A星云邻域P",
@@ -1050,15 +1050,13 @@ def _crystal_axis(g):
     return g.vector("NORMALIZE", g.mix_vec(has_no_direction, direction, (0, -1, 0)))
 
 
-def _crystal_patch(g, coord, axis, coverage, border_shift=0.0):
+def _crystal_patch(g, coord, axis, coverage):
     m, v = g.scalar, g.vector
     alignment = v("DOT_PRODUCT", v("NORMALIZE", coord), axis)
     threshold = m("SUBTRACT", 1.0, m("MULTIPLY", 2.0, coverage))
     edge_distance = m("SUBTRACT", alignment, threshold)
     edge_room = m("MINIMUM", coverage, m("SUBTRACT", 1.0, coverage))
     feather = m("ADD", 0.045, m("MULTIPLY", m("MINIMUM", edge_room, 0.32), 0.26))
-    if not isinstance(border_shift, float):
-        edge_distance = m("ADD", edge_distance, m("MULTIPLY", border_shift, m("MINIMUM", 1.0, m("MULTIPLY", edge_room, 5.0))))
     patch = g.smoothstep01(m("DIVIDE", edge_distance, feather), -0.5, 0.5)
     patch = m("MULTIPLY", patch, m("GREATER_THAN", coverage, 0.0))
     return m("MAXIMUM", patch, m("GREATER_THAN", coverage, 0.999999))
@@ -1070,28 +1068,25 @@ def _crystal_rotate(g, coord, axis, angle):
     ], rotation_type="AXIS_ANGLE").outputs["Vector"]
 
 
-def shared_crystal_growth_group(texture_bound=False):
-    """Evaluate the original organic crawl at the selected speed."""
-    label = "黑洞 · 晶体贴图蠕动 0.8.14" if texture_bound else "黑洞 · 程序晶体蠕动 0.8.14"
+def shared_crystal_growth_group():
+    """Warp the surface coordinates shared by procedural facets and image maps."""
+    label = "黑洞 · 晶体表面蠕动 0.8.15"
     tree = bpy.data.node_groups.get(label)
     if tree and tree.type == "SHADER":
         return tree
 
     tree = bpy.data.node_groups.new(label, "ShaderNodeTree")
     tree.interface.new_socket(name="物体坐标", in_out="INPUT", socket_type="NodeSocketVector")
+    tree.interface.new_socket(name="物体法线", in_out="INPUT", socket_type="NodeSocketVector")
     tree.interface.new_socket(name="变化偏移", in_out="INPUT", socket_type="NodeSocketVector")
-    for name in ("晶体权重", "最小隆起"):
+    tree.interface.new_socket(name="采样坐标", in_out="OUTPUT", socket_type="NodeSocketVector")
+    for name in ("晶体权重", "最小隆起", "活性"):
         tree.interface.new_socket(name=name, in_out="OUTPUT", socket_type="NodeSocketFloat")
-    if texture_bound:
-        tree.interface.new_socket(name="贴图流动偏移", in_out="OUTPUT", socket_type="NodeSocketVector")
-        tree.interface.new_socket(name="活性", in_out="OUTPUT", socket_type="NodeSocketFloat")
-    else:
-        tree.interface.new_socket(name="起伏高度", in_out="OUTPUT", socket_type="NodeSocketFloat")
 
     g = Graph(tree)
     m, v = g.scalar, g.vector
     inputs = g.node("NodeGroupInput", "晶体生长输入").outputs
-    coord, seed = inputs["物体坐标"], inputs["变化偏移"]
+    coord, normal, seed = inputs["物体坐标"], inputs["物体法线"], inputs["变化偏移"]
     time, activity = _crystal_clock(g)
     # Keep the original phase at frame 1 and at every frame of a legacy 1× animation.
     time = m("ADD", 1.0, m("MULTIPLY", m("SUBTRACT", time, 1.0), g.attribute(P.CRYSTAL_SPEED)))
@@ -1104,36 +1099,27 @@ def shared_crystal_growth_group(texture_bound=False):
     phase = m("ADD", m("SUBTRACT", v("DOT_PRODUCT", flow_coord, (13.2, 6.0, 8.4)),
                        m("MULTIPLY", time, 0.078)), m("MULTIPLY", noise["Fac"], 9.5))
 
-    coverage = g.attribute(P.CRYSTAL_COVERAGE)
-    axis = _crystal_axis(g)
-    growth_outputs = [("最小隆起", m("MULTIPLY", activity, 0.28))]
-    if texture_bound:
-        drift = v("SUBTRACT", noise["Color"], (0.5, 0.5, 0.5))
-        wave = g.node("ShaderNodeCombineXYZ", "错相的表面蠕动", [
-            (0, m("SINE", phase)),
-            (1, m("SINE", m("ADD", phase, 2.1))),
-            (2, m("SINE", m("ADD", phase, 4.2))),
-        ]).outputs[0]
-        warp = v("ADD", v("SCALE", drift, 0.31), v("SCALE", wave, 0.044))
-        growth_outputs.extend([("贴图流动偏移", v("SCALE", warp, activity)), ("活性", activity)])
-        patch = _crystal_patch(g, coord, axis, coverage)
-        gain = 1.0
-    else:
-        wave = g.smoothstep01(m("SINE", phase), -0.53, 0.57)
-        pulse = m("MULTIPLY", activity, m("ADD", m("MULTIPLY", m("SUBTRACT", wave, 0.5), 0.52),
-                                         m("MULTIPLY", m("SUBTRACT", noise["Fac"], 0.5), 0.65)))
-        patch = _crystal_patch(g, coord, axis, coverage, border_shift=m("MULTIPLY", pulse, 0.62))
-        gain = m("ADD", 1.0, m("MULTIPLY", pulse, 1.05))
-        growth_outputs.append(("起伏高度", m("MULTIPLY", pulse, 0.34)))
-
-    growth_outputs.append(("晶体权重", m("MULTIPLY", patch, gain)))
-    g.node("NodeGroupOutput", "晶体生长输出", growth_outputs)
+    drift = v("SUBTRACT", noise["Color"], (0.5, 0.5, 0.5))
+    wave = g.node("ShaderNodeCombineXYZ", "错相的表面蠕动", [
+        (0, m("SINE", phase)),
+        (1, m("SINE", m("ADD", phase, 2.1))),
+        (2, m("SINE", m("ADD", phase, 4.2))),
+    ]).outputs[0]
+    warp = v("SCALE", v("ADD", v("SCALE", drift, 0.31), v("SCALE", wave, 0.044)), activity)
+    tangent_warp = v("SUBTRACT", warp, v("SCALE", normal, v("DOT_PRODUCT", warp, normal)))
+    sample = v("ADD", coord, tangent_warp)
+    patch = _crystal_patch(g, coord, _crystal_axis(g), g.attribute(P.CRYSTAL_COVERAGE))
+    g.node("NodeGroupOutput", "晶体蠕动输出", [
+        ("采样坐标", sample), ("晶体权重", patch),
+        ("最小隆起", m("MULTIPLY", activity, 0.28)), ("活性", activity),
+    ])
     return tree
 
 
 def shared_crystal_flow_group(mode):
     """Move the sampling coordinates under a stationary crystal mask."""
-    label = f"黑洞 · 晶体流动 · {mode} 0.8.14"
+    version = "0.8.15" if mode == "WATER" else "0.8.14"
+    label = f"黑洞 · 晶体流动 · {mode} {version}"
     tree = bpy.data.node_groups.get(label)
     if tree and tree.type == "SHADER":
         return tree
@@ -1172,41 +1158,35 @@ def shared_crystal_flow_group(mode):
             sample = v("SUBTRACT", coord, v("SCALE", direction, m("MULTIPLY", elapsed, 0.011)))
         else:
             across = v("CROSS_PRODUCT", axis, direction)
-            phase = m("SUBTRACT", m("MULTIPLY", v("DOT_PRODUCT", coord, direction), 15.0),
-                      m("MULTIPLY", elapsed, 0.19))
-            rippled_direction = v("ADD", direction, v("SCALE", across, 0.55))
-            secondary = m("SUBTRACT", m("MULTIPLY", v("DOT_PRODUCT", coord, rippled_direction), 24.0),
-                          m("MULTIPLY", elapsed, 0.26))
-            sample_warp = v("ADD", v("SCALE", direction, m("MULTIPLY", m("COSINE", phase), 0.043)),
-                            v("SCALE", across, m("MULTIPLY", m("COSINE", secondary), 0.016)))
+            advected = v("SUBTRACT", coord, v("SCALE", direction, m("MULTIPLY", elapsed, 0.017)))
+            stretched = v("ADD", advected, v("SCALE", across, m("MULTIPLY", v("DOT_PRODUCT", coord, across), 0.34)))
+            water = g.node("ShaderNodeTexNoise", "连续水面起伏", [
+                ("Vector", stretched), ("Scale", 2.85), ("Detail", 1.2), ("Roughness", 0.44),
+                ("W", m("MULTIPLY", elapsed, 0.013)),
+            ], noise_dimensions="4D").outputs
+            channels = g.node("ShaderNodeSeparateXYZ", "水面横纵偏移", [(0, water["Color"])]).outputs
+            along = m("MULTIPLY", m("SUBTRACT", channels["X"], 0.5), 0.22)
+            sideways = m("MULTIPLY", m("SUBTRACT", channels["Y"], 0.5), 0.15)
+            sample_warp = v("ADD", v("SCALE", direction, along), v("SCALE", across, sideways))
             sample = v("ADD", coord, v("SCALE", sample_warp, activity))
-            primary_wave = m("SINE", phase)
-            secondary_wave = m("SINE", secondary)
-            wave_height = m("ADD", m("MULTIPLY", primary_wave, 0.085),
-                            m("MULTIPLY", secondary_wave, 0.035))
-            ripple = m("MULTIPLY", activity, wave_height)
-            relief = m("MULTIPLY", activity, 0.58)
-            crest = g.smoothstep01(primary_wave, 0.69, 1.0)
-            crest_light = m("MULTIPLY", m("MULTIPLY", crest, activity),
-                            m("ADD", 0.68, m("MULTIPLY", 0.32, secondary_wave)))
-            tree.interface.new_socket(name="水波亮脊", in_out="OUTPUT", socket_type="NodeSocketFloat")
-            outputs.append(("水波亮脊", crest_light))
+            ripple = m("MULTIPLY", activity, m("MULTIPLY", m("SUBTRACT", water["Fac"], 0.5), 0.29))
+            relief = m("MULTIPLY", activity, 0.49)
     outputs.extend([("采样坐标", sample), ("起伏高度", ripple), ("最小隆起", relief),
                     ("活性", activity if mode == "WATER" else 0.0)])
     g.node("NodeGroupOutput", "晶体流动输出", outputs)
     return tree
 
 
-def _crystal_growth(g, coord, seed, images, mode):
+def _crystal_growth(g, coord, normal, seed, mode):
     if mode == "CRAWL":
         return g.node("ShaderNodeGroup", "晶体区域与流动", [
-            ("物体坐标", coord), ("变化偏移", seed),
-        ], node_tree=shared_crystal_growth_group(texture_bound=any(images))).outputs
+            ("物体坐标", coord), ("物体法线", normal), ("变化偏移", seed),
+        ], node_tree=shared_crystal_growth_group()).outputs
     return g.node("ShaderNodeGroup", "晶体区域与流动", [("物体坐标", coord)],
                   node_tree=shared_crystal_flow_group(mode)).outputs
 
 
-def _crystal_relief(g, coord, normal, procedural_height, mask, tint, images, growth):
+def _crystal_relief(g, normal, procedural_height, mask, tint, images, growth):
     """Blend three object-space projections and light the perturbed normal against the rim."""
     m, v = g.scalar, g.vector
     alpha_image, normal_image, height_image = images or (None, None, None)
@@ -1219,11 +1199,7 @@ def _crystal_relief(g, coord, normal, procedural_height, mask, tint, images, gro
     bumped_base = normal_w
     alpha = 1.0
     if texture_bound:
-        flow_coord = growth.get("采样坐标")
-        if flow_coord is None:
-            warp = growth["贴图流动偏移"]
-            tangent_warp = v("SUBTRACT", warp, v("SCALE", normal, v("DOT_PRODUCT", warp, normal)))
-            flow_coord = v("ADD", coord, tangent_warp)
+        flow_coord = growth["采样坐标"]
         pos = g.node("ShaderNodeSeparateXYZ", "晶体贴图共用流动坐标", [(0, v("SCALE", flow_coord, scale))]).outputs
         sample_angle = growth.get("采样角度")
         sample_normal = normal
@@ -1287,10 +1263,6 @@ def _crystal_relief(g, coord, normal, procedural_height, mask, tint, images, gro
     shade = m("MAXIMUM", m("MULTIPLY", lighting, -1.0), 0.0)
     edge = v("ADD", v("SCALE", tint, m("MULTIPLY", lit, 0.68)),
                     v("SCALE", (0.22, 0.17, 0.35), m("MULTIPLY", shade, 0.16)))
-    crest_light = growth.get("水波亮脊")
-    if crest_light is not None:
-        crest_tint = g.mix_vec(0.45, tint, (0.57, 0.74, 0.96))
-        edge = v("ADD", edge, v("SCALE", crest_tint, m("MULTIPLY", crest_light, 0.094)))
     masked = m("MULTIPLY", mask, g.clamp01(alpha))
     if texture_bound:
         fill = m("ADD", 0.024, m("MULTIPLY", g.clamp01(height), 0.087)) if height_image else 0.045
@@ -2372,8 +2344,8 @@ def build_core_shader(g, style_id, scheme_mode="SPECTRAL", shell_role="CARRIER",
     cryst_em = None
     trans_mod = None
     if crystal:
-        growth = _crystal_growth(g, surf_dir, var_c_v, crystal_images, crystal_flow)
-        sample_coord = growth.get("采样坐标") or surf_dir
+        growth = _crystal_growth(g, surf_dir, surf_dir, var_c_v, crystal_flow)
+        sample_coord = growth["采样坐标"]
         crystal_cover = m("MULTIPLY", cover, growth["晶体权重"])
         cryst_inputs = [("球面方向", sample_coord), ("b", b), ("遮罩", crystal_cover), ("亮度", brightness), ("变化偏移", var_c_v)]
         if is_custom:
@@ -2381,7 +2353,7 @@ def build_core_shader(g, style_id, scheme_mode="SPECTRAL", shell_role="CARRIER",
         cryst_grp = g.node("ShaderNodeGroup", "晶体面层", cryst_inputs,
                            node_tree=shared_crystal_facets_group(scheme_mode))
         crystal_mask = m("MULTIPLY", crystal_cover, g.smootherstep_inv(b, 0.92, 1.12))
-        relief = _crystal_relief(g, surf_dir, surf_dir, cryst_grp.outputs["晶棱高度"],
+        relief = _crystal_relief(g, surf_dir, cryst_grp.outputs["晶棱高度"],
                                  crystal_mask, main_col if is_custom else (.50, .25, .64), crystal_images, growth)
         cryst_em = relief
         if not any(crystal_images):
@@ -3341,8 +3313,9 @@ def build_outline_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs
         cover_in = g.clamp01(m("SUBTRACT", 1.0, m("MULTIPLY", core_mask, 0.85)))
 
         if crystal:
-            growth = _crystal_growth(g, p_obj, var_c_v, crystal_images, crystal_flow)
-            sample_coord = growth.get("采样坐标") or p_obj
+            relief_normal = v("NORMALIZE", g.transform(n_use, "WORLD", "OBJECT", "NORMAL"))
+            growth = _crystal_growth(g, p_obj, relief_normal, var_c_v, crystal_flow)
+            sample_coord = growth["采样坐标"]
             crystal_cover = m("MULTIPLY", cover_in, growth["晶体权重"])
             cryst_inputs = [("物体坐标", sample_coord), ("物体法线", n_obj), ("遮罩", crystal_cover),
                             ("亮度", brightness), ("变化偏移", var_c_v)]
@@ -3350,8 +3323,7 @@ def build_outline_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs
                 cryst_inputs += [("主色", main_col), ("辉光色", glow_col), ("内部色", inner_col)]
             cryst_grp = g.node("ShaderNodeGroup", "轮廓晶体面", cryst_inputs,
                                node_tree=shared_outline_crystal_group(scheme_mode))
-            relief_normal = v("NORMALIZE", g.transform(n_use, "WORLD", "OBJECT", "NORMAL"))
-            relief = _crystal_relief(g, p_obj, relief_normal, cryst_grp.outputs["晶棱高度"],
+            relief = _crystal_relief(g, relief_normal, cryst_grp.outputs["晶棱高度"],
                                      crystal_cover, main_col if is_custom else (.50, .25, .64), crystal_images, growth)
             cryst_em = relief
             if not any(crystal_images):
