@@ -9,6 +9,7 @@ _REF_BLEND = _ASSETS_DIR / "bh_refs_082.blend"
 _A_STARS_FILE = _ASSETS_DIR / "a_stars_nebula.png"
 _A_STARS_IMG_NAME = "BH_A_Stars_Nebula_082"
 MATERIAL_REVISION = "088"
+CRYSTAL_MATERIAL_REVISION = "CRYSTAL0811"
 _HALO_NEBULA_LABELS = {"A星云贴图", "A星云贴图接缝"}
 _HALO_HDR_LABEL = "外沿星云HDR"
 _NEBULA_TEX_LABELS = {
@@ -20,6 +21,13 @@ _NEBULA_TEX_LABELS = {
     "轮廓A星空邻域P",
     "轮廓A星空邻域M",
 }
+
+
+def material_needs_refresh(mat):
+    if not mat or not mat.get(P.MATERIAL_TAG):
+        return False
+    keys = mat.get(P.MATERIAL_KEY_TAG, "").split("|")
+    return MATERIAL_REVISION not in keys or ("C1" in keys and CRYSTAL_MATERIAL_REVISION not in keys)
 
 
 def resolve_nebula_image(nebula_image=None):
@@ -1237,7 +1245,64 @@ def _crystal_image_key(images):
     return "|".join(f"{role}:{img.name}" for role, img in zip(("A", "N", "H"), images) if img)
 
 
-def _crystal_relief(g, coord, normal, procedural_height, mask, tint, images):
+def shared_crystal_growth_group():
+    """Evaluate a local crystal patch and an independently timed organic ripple."""
+    label = "黑洞 · 晶体区域与流动 0.8.11"
+    tree = bpy.data.node_groups.get(label)
+    if tree and tree.type == "SHADER":
+        return tree
+
+    tree = bpy.data.node_groups.new(label, "ShaderNodeTree")
+    tree.interface.new_socket(name="物体坐标", in_out="INPUT", socket_type="NodeSocketVector")
+    tree.interface.new_socket(name="变化偏移", in_out="INPUT", socket_type="NodeSocketVector")
+    for name in ("晶体权重", "起伏高度", "最小隆起"):
+        tree.interface.new_socket(name=name, in_out="OUTPUT", socket_type="NodeSocketFloat")
+
+    g = Graph(tree)
+    m, v = g.scalar, g.vector
+    inputs = g.node("NodeGroupInput", "晶体生长输入").outputs
+    coord, seed = inputs["物体坐标"], inputs["变化偏移"]
+    motion = g.node("ShaderNodeSeparateXYZ", "活性、播放、静帧", [
+        (0, g.attribute(P.CRYSTAL_MOTION_ATTR, "Vector")),
+    ]).outputs
+    frame = g.node("ShaderNodeValue", "场景时间轴").outputs[0]
+    frame.driver_add("default_value").driver.expression = "frame"
+    time = m("ADD", motion["Z"], m("MULTIPLY", motion["Y"], m("SUBTRACT", frame, motion["Z"])))
+    activity = motion["X"]
+
+    flow_coord = v("ADD", coord, v("SCALE", seed, 0.48))
+    noise = g.node("ShaderNodeTexNoise", "缓慢流变的噪波", [
+        ("Vector", flow_coord), ("W", m("MULTIPLY", time, 0.027)),
+        ("Scale", 3.7), ("Detail", 2.0), ("Roughness", 0.56),
+    ], noise_dimensions="4D").outputs["Fac"]
+    phase = m("ADD", m("SUBTRACT", v("DOT_PRODUCT", flow_coord, (13.2, 6.0, 8.4)),
+                       m("MULTIPLY", time, 0.078)), m("MULTIPLY", noise, 9.5))
+    wave = g.smoothstep01(m("SINE", phase), -0.53, 0.57)
+    pulse = m("MULTIPLY", activity, m("ADD", m("MULTIPLY", m("SUBTRACT", wave, 0.5), 0.52),
+                                     m("MULTIPLY", m("SUBTRACT", noise, 0.5), 0.65)))
+
+    coverage = g.attribute(P.CRYSTAL_COVERAGE)
+    direction = g.attribute(P.CRYSTAL_DIRECTION, "Vector")
+    direction = g.mix_vec(m("LESS_THAN", v("LENGTH", direction), 0.001), direction, (0, -1, 0))
+    alignment = v("DOT_PRODUCT", v("NORMALIZE", coord), v("NORMALIZE", direction))
+    threshold = m("SUBTRACT", 1.0, m("MULTIPLY", 2.0, coverage))
+    edge_room = m("MINIMUM", coverage, m("SUBTRACT", 1.0, coverage))
+    border_shift = m("MULTIPLY", m("MULTIPLY", pulse, 0.62), m("MINIMUM", 1.0, m("MULTIPLY", edge_room, 5.0)))
+    feather = m("ADD", 0.045, m("MULTIPLY", m("MINIMUM", edge_room, 0.32), 0.26))
+    edge_distance = m("ADD", m("SUBTRACT", alignment, threshold), border_shift)
+    patch = g.smoothstep01(m("DIVIDE", edge_distance, feather), -0.5, 0.5)
+    patch = m("MULTIPLY", patch, m("GREATER_THAN", coverage, 0.0))
+    patch = m("MAXIMUM", patch, m("GREATER_THAN", coverage, 0.999999))
+    gain = m("ADD", 1.0, m("MULTIPLY", pulse, 1.05))
+    g.node("NodeGroupOutput", "晶体生长输出", [
+        ("晶体权重", m("MULTIPLY", patch, gain)),
+        ("起伏高度", m("MULTIPLY", pulse, 0.34)),
+        ("最小隆起", m("MULTIPLY", activity, 0.28)),
+    ])
+    return tree
+
+
+def _crystal_relief(g, coord, normal, procedural_height, mask, tint, images, growth):
     """Blend three object-space projections and light the perturbed normal against the rim."""
     m, v = g.scalar, g.vector
     alpha_image, normal_image, height_image = images or (None, None, None)
@@ -1285,8 +1350,10 @@ def _crystal_relief(g, coord, normal, procedural_height, mask, tint, images):
             bumped_base = v("NORMALIZE", g.transform(perturbed, "OBJECT", "WORLD", "NORMAL"))
 
     distance = v("LENGTH", g.transform((0.028, 0.0, 0.0), "OBJECT", "WORLD", "VECTOR"))
+    bump_strength = m("MAXIMUM", strength, growth["最小隆起"])
     bump = g.node("ShaderNodeBump", "晶棱微隆起", [
-        ("Height", height), ("Normal", bumped_base), ("Strength", strength), ("Distance", distance),
+        ("Height", m("ADD", height, growth["起伏高度"])),
+        ("Normal", bumped_base), ("Strength", bump_strength), ("Distance", distance),
     ]).outputs["Normal"]
     # A broad virtual rim key keeps the crystal readable in the black hole's emissive shader.
     key = v("NORMALIZE", g.transform((-0.47, -0.58, 0.67), "OBJECT", "WORLD", "VECTOR"))
@@ -1301,7 +1368,7 @@ def _crystal_relief(g, coord, normal, procedural_height, mask, tint, images):
         fill = m("ADD", 0.024, m("MULTIPLY", g.clamp01(height), 0.087)) if height_image else 0.045
         edge = v("ADD", edge, v("SCALE", tint, fill))
     else:
-        masked = m("MULTIPLY", masked, m("GREATER_THAN", strength, 0.0))
+        masked = m("MULTIPLY", masked, m("GREATER_THAN", bump_strength, 0.0))
     return v("SCALE", edge, masked)
 
 
@@ -2382,14 +2449,18 @@ def build_core_shader(g, style_id, scheme_mode="SPECTRAL", shell_role="CARRIER",
     cryst_em = None
     trans_mod = None
     if crystal:
-        cryst_inputs = [("球面方向", surf_dir), ("b", b), ("遮罩", cover), ("亮度", brightness), ("变化偏移", var_c_v)]
+        growth = g.node("ShaderNodeGroup", "晶体区域与流动", [
+            ("物体坐标", surf_dir), ("变化偏移", var_c_v),
+        ], node_tree=shared_crystal_growth_group()).outputs
+        crystal_cover = m("MULTIPLY", cover, growth["晶体权重"])
+        cryst_inputs = [("球面方向", surf_dir), ("b", b), ("遮罩", crystal_cover), ("亮度", brightness), ("变化偏移", var_c_v)]
         if is_custom:
             cryst_inputs += [("主色", main_col), ("辉光色", glow_col), ("内部色", inner_col)]
         cryst_grp = g.node("ShaderNodeGroup", "晶体面层", cryst_inputs,
                            node_tree=shared_crystal_facets_group(scheme_mode))
-        crystal_mask = m("MULTIPLY", cover, g.smootherstep_inv(b, 0.92, 1.12))
+        crystal_mask = m("MULTIPLY", crystal_cover, g.smootherstep_inv(b, 0.92, 1.12))
         relief = _crystal_relief(g, surf_dir, surf_dir, cryst_grp.outputs["晶棱高度"],
-                                 crystal_mask, main_col if is_custom else (.50, .25, .64), crystal_images)
+                                 crystal_mask, main_col if is_custom else (.50, .25, .64), crystal_images, growth)
         cryst_em = relief
         if not any(crystal_images):
             cryst_em = v("ADD", cryst_grp.outputs["晶面发光"], relief)
@@ -2639,6 +2710,8 @@ def _make_shell_material(style_id, scheme_mode, shell_role, split_arcs, arc_gap_
         "R1" if eff_rb else "R0",
         "IV085" if eff_iv else "IV0", MATERIAL_REVISION, _crystal_image_key(crystal_images) if eff_cryst else "",
     ])
+    if eff_cryst:
+        key_str += f"|{CRYSTAL_MATERIAL_REVISION}"
     if eff_filament:
         key_str += "|FILAMENT084"
     if eff_stars:
@@ -3343,14 +3416,18 @@ def build_outline_shader(g, style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs
         cover_in = g.clamp01(m("SUBTRACT", 1.0, m("MULTIPLY", core_mask, 0.85)))
 
         if crystal:
-            cryst_inputs = [("物体坐标", p_obj), ("物体法线", n_obj), ("遮罩", cover_in), ("亮度", brightness), ("变化偏移", var_c_v)]
+            growth = g.node("ShaderNodeGroup", "晶体区域与流动", [
+                ("物体坐标", p_obj), ("变化偏移", var_c_v),
+            ], node_tree=shared_crystal_growth_group()).outputs
+            crystal_cover = m("MULTIPLY", cover_in, growth["晶体权重"])
+            cryst_inputs = [("物体坐标", p_obj), ("物体法线", n_obj), ("遮罩", crystal_cover), ("亮度", brightness), ("变化偏移", var_c_v)]
             if is_custom:
                 cryst_inputs += [("主色", main_col), ("辉光色", glow_col), ("内部色", inner_col)]
             cryst_grp = g.node("ShaderNodeGroup", "轮廓晶体面", cryst_inputs,
                                node_tree=shared_outline_crystal_group(scheme_mode))
             relief_normal = v("NORMALIZE", g.transform(n_use, "WORLD", "OBJECT", "NORMAL"))
             relief = _crystal_relief(g, p_obj, relief_normal, cryst_grp.outputs["晶棱高度"],
-                                     cover_in, main_col if is_custom else (.50, .25, .64), crystal_images)
+                                     crystal_cover, main_col if is_custom else (.50, .25, .64), crystal_images, growth)
             cryst_em = relief
             if not any(crystal_images):
                 cryst_em = v("ADD", cryst_grp.outputs["晶面发光"], relief)
@@ -3446,6 +3523,8 @@ def shared_outline_material(style_id="SPLIT", scheme_mode="SPECTRAL", split_arcs
         "SM1" if eff_sm else "SM0",
         eff_surf, img_key, MATERIAL_REVISION, _crystal_image_key(crystal_images) if eff_cryst else "",
     ])
+    if eff_cryst:
+        key_str += f"|{CRYSTAL_MATERIAL_REVISION}"
     if eff_stars:
         key_str += f"|STARS084|NEB:{neb_img.name}"
     if eff_sm:

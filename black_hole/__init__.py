@@ -2,11 +2,11 @@
 camera-aware disc clearance, smooth noise-free outline halo shells & FX, rainbow rim accent (彩边强度),
 per-seed nebula variation & swappable nebula image (星云图), balanced 360° halo & copper J accretion,
 analytic metaball merging with shape-following outer optics (融合), array/mirror copies (阵列/镜像),
-and collection management for 黑洞能源 0.8.10."""
+and collection management for 黑洞能源 0.8.11."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 8, 10),
+    "version": (0, 8, 11),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
     "description": "多预设黑洞、贴球分色细弧、全圆光丝、融球融合、物体消散与任意物体轮廓光环",
@@ -201,10 +201,17 @@ def _set_attr_if_changed(obj, key, val):
     return True
 
 
-def _sync_common_shader_attrs(obj):
-    dirty = False
+def _sync_shader_values(obj):
+    motion = (obj.bh_crystal_activity, float(obj.bh_crystal_anim), obj.bh_crystal_time)
+    dirty = _set_attr_if_changed(obj, P.CRYSTAL_MOTION_ATTR, motion)
+    dirty |= _set_attr_if_changed(obj, P.CRYSTAL_DIRECTION, tuple(obj.bh_crystal_direction))
     for key in P.SHADER_VALUE_PROPS:
         dirty |= _set_attr_if_changed(obj, key, getattr(obj, key))
+    return dirty
+
+
+def _sync_common_shader_attrs(obj):
+    dirty = _sync_shader_values(obj)
     dirty |= _set_attr_if_changed(obj, P.SCHEME_ATTR, P.SCHEME_TO_INDEX.get(obj.bh_color_scheme, 0.0))
     mc = obj.bh_main_color
     gc = obj.bh_glow_color
@@ -471,8 +478,7 @@ def _on_param_update(obj, context):
 def _on_shader_value_update(obj, context):
     if _APPLYING_PRESET or not (is_v080(obj) or is_outline_v080(obj)):
         return
-    for key in P.SHADER_VALUE_PROPS:
-        _set_attr_if_changed(obj, key, getattr(obj, key))
+    _sync_shader_values(obj)
     obj.update_tag()
     if is_outline_v080(obj):
         FX.sync_outline_sampling_values(obj)
@@ -554,7 +560,7 @@ def _clone_sphere_for_realize(context, src, loc, scl, var_look=False, var_part=F
         sphere.bh_filament_reach = float(src.bh_filament_reach)
         sphere.bh_starfield = float(src.bh_starfield)
         sphere.bh_nebula_image = src.bh_nebula_image
-        for key in P.SHADER_VALUE_PROPS + P.CRYSTAL_IMAGES:
+        for key in P.SHADER_VALUE_PROPS + P.CRYSTAL_IMAGES + P.CRYSTAL_MOTION_PROPS:
             setattr(sphere, key, getattr(src, key))
         sphere.bh_arc_gap_len = float(src.bh_arc_gap_len)
         sphere.bh_arc_gap_pos = float(src.bh_arc_gap_pos)
@@ -1080,6 +1086,24 @@ class BLACKHOLE_OT_freeze_particles(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class BLACKHOLE_OT_freeze_crystal(bpy.types.Operator):
+    bl_idname = "blackhole.freeze_crystal"
+    bl_label = "冻结当前帧"
+    bl_description = "定格这一帧的晶体形态"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        obj = sphere_for(context.active_object)
+        return bool(obj and obj.bh_crystal and obj.bh_crystal_anim)
+
+    def execute(self, context):
+        obj = sphere_for(context.active_object)
+        obj.bh_crystal_time = context.scene.frame_current_final
+        obj.bh_crystal_anim = False
+        return {"FINISHED"}
+
+
 class BLACKHOLE_OT_merge_selected(bpy.types.Operator):
     bl_idname = "blackhole.merge_selected"
     bl_label = "融合选中黑洞"
@@ -1596,6 +1620,17 @@ class BLACKHOLE_PT_style_panel(bpy.types.Panel):
                 row.template_ID(obj, key, open="image.open")
             crystal.prop(obj, P.CRYSTAL_SCALE)
             crystal.prop(obj, P.CRYSTAL_RELIEF, slider=True)
+            crystal.prop(obj, P.CRYSTAL_COVERAGE, slider=True)
+            placement = crystal.row(align=True)
+            placement.enabled = 0.0 < obj.bh_crystal_coverage < 1.0
+            placement.prop(obj, P.CRYSTAL_DIRECTION)
+            motion = layout.column(align=True)
+            motion.prop(obj, P.CRYSTAL_ACTIVITY, slider=True)
+            motion.prop(obj, P.CRYSTAL_ANIM)
+            time = motion.row(align=True)
+            time.enabled = not obj.bh_crystal_anim
+            time.prop(obj, P.CRYSTAL_TIME)
+            motion.operator("blackhole.freeze_crystal")
 
         fx_col = layout.column()
         fx_col.prop(obj, "bh_haze", text="体积雾")
@@ -1723,6 +1758,21 @@ _OBJECT_PROPS = (
     (P.CRYSTAL_RELIEF, lambda: FloatProperty(
         name="隆起强度", description="调节晶面凸起和棱边受光",
         min=0.0, max=1.0, default=0.0, subtype="FACTOR", update=_on_shader_value_update)),
+    (P.CRYSTAL_COVERAGE, lambda: FloatProperty(
+        name="覆盖范围", description="从晶体位置向外扩展。0 隐藏晶体，1 覆盖整个表面",
+        min=0.0, max=1.0, default=1.0, subtype="FACTOR", update=_on_shader_value_update)),
+    (P.CRYSTAL_DIRECTION, lambda: FloatVectorProperty(
+        name="晶体位置", description="拖动方向球，在物体局部空间选择晶体生长的位置",
+        size=3, min=-1.0, max=1.0, default=(0.0, -1.0, 0.0), subtype="DIRECTION", update=_on_shader_value_update)),
+    (P.CRYSTAL_ACTIVITY, lambda: FloatProperty(
+        name="活性", description="控制纹理流动、边缘起伏和细微隆起的幅度",
+        min=0.0, max=1.0, default=0.0, subtype="FACTOR", update=_on_shader_value_update)),
+    (P.CRYSTAL_ANIM, lambda: BoolProperty(
+        name="晶体动画", description="开启后晶体跟随时间轴播放",
+        default=False, update=_on_shader_value_update)),
+    (P.CRYSTAL_TIME, lambda: FloatProperty(
+        name="晶体时间", description="关闭晶体动画时使用的帧号，可以挑选静帧",
+        default=1.0, soft_min=1.0, soft_max=240.0, update=_on_shader_value_update)),
     ("bh_debris", lambda: BoolProperty(
         name="碎石", default=False, update=_on_param_update)),
     ("bh_debris_material", lambda: PointerProperty(
@@ -1809,6 +1859,7 @@ _CLASSES = (
     BLACKHOLE_OT_reroll_variation,
     BLACKHOLE_OT_organize_collections,
     BLACKHOLE_OT_freeze_particles,
+    BLACKHOLE_OT_freeze_crystal,
     BLACKHOLE_OT_merge_selected,
     BLACKHOLE_OT_split_merge_group,
     BLACKHOLE_OT_create_array,
@@ -1835,9 +1886,7 @@ def _reconcile_scene(scene, updates=()):
         owners = [obj for obj in scene.objects if is_v080(obj) or is_outline_v080(obj)]
         if "RESTORE" in updates:
             for owner in owners:
-                if any(slot.material and slot.material.get(P.MATERIAL_TAG)
-                       and S.MATERIAL_REVISION not in slot.material.get(P.MATERIAL_KEY_TAG, "").split("|")
-                       for slot in owner.material_slots):
+                if any(S.material_needs_refresh(slot.material) for slot in owner.material_slots):
                     sync_black_hole(owner)
         for owner in owners:
             if is_v080(owner):

@@ -629,7 +629,7 @@ def create_merge_group(context, members, sync_outline_fn):
     grp_obj.bh_filament_reach = float(first_sphere.bh_filament_reach)
     grp_obj.bh_starfield = float(first_sphere.bh_starfield)
     grp_obj.bh_nebula_image = getattr(first_sphere, "bh_nebula_image", None)
-    for key in P.SHADER_VALUE_PROPS + P.CRYSTAL_IMAGES:
+    for key in P.SHADER_VALUE_PROPS + P.CRYSTAL_IMAGES + P.CRYSTAL_MOTION_PROPS:
         setattr(grp_obj, key, getattr(first_sphere, key))
     grp_obj.bh_arc_gap_len = float(first_sphere.bh_arc_gap_len)
     grp_obj.bh_arc_gap_pos = float(first_sphere.bh_arc_gap_pos)
@@ -821,7 +821,7 @@ _COPY_SHADER_ATTRS = (
     P.FILAMENT_ATTR, P.FILAMENT_REACH_ATTR, P.STARFIELD_ATTR,
     P.SURF_STRENGTH_ATTR, P.SURF_COLOR_ATTR, P.SURF_WIDTH_ATTR,
     P.SURF_SCALE_ATTR, P.SURF_BUMP_ATTR, P.SURF_INVERT_ATTR,
-) + P.SHADER_VALUE_PROPS
+) + P.SHADER_VALUE_PROPS + P.CRYSTAL_VECTOR_ATTRS
 _PARTICLE_ROLES = {"sparkles", "debris", "escape"}
 _COPY_HELPER_ROLES = _PARTICLE_ROLES | {"lens", "light", "haze"}
 
@@ -835,6 +835,8 @@ def sync_source_sampling_values(source, scene):
                 if core.get(P.ROLE) == COPY_CORE:
                     for key in P.SHADER_VALUE_PROPS:
                         core[key] = getattr(source, key)
+                    for key in P.CRYSTAL_VECTOR_ATTRS:
+                        core[key] = tuple(source[key])
                     core.update_tag()
 
 
