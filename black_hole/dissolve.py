@@ -451,11 +451,30 @@ def remove(cache):
             bpy.data.meshes.remove(mesh)
 
 
+def _remove_copied_controllers(cache, controller, bound):
+    """0.8.18: Shift+D on a 消散 controller copies its binding. Only one object may own a cache,
+    otherwise removing the dissolve leaves the copy behind showing the whole source mesh."""
+    if controller is not None and cache.get(CONTROLLER) != controller.name:
+        cache[CONTROLLER] = controller.name
+    for obj in bound.get(cache[BINDING_ID], ()):
+        if obj != controller:
+            mesh = obj.data
+            bpy.data.objects.remove(obj, do_unlink=True)
+            if mesh is not None and mesh.users == 0 and mesh != cache.get("body"):
+                bpy.data.meshes.remove(mesh)
+
+
 def reconcile(scene):
+    bound = {}
+    for obj in bpy.data.objects:
+        if obj.get(P.ROLE) == ROLE and obj.get(BINDING_ID):
+            bound.setdefault(obj[BINDING_ID], []).append(obj)
     for cache in list(bpy.data.collections):
         if not cache.get(CACHE):
             continue
         source, hole, controller = cache.get(SOURCE), cache.get(TARGET), _controller(cache)
+        if len(bound.get(cache.get(BINDING_ID), ())) > 1:
+            _remove_copied_controllers(cache, controller, bound)
         if not (source and hole and controller):
             remove(cache)
         elif hole.name in scene.objects and controller.name in scene.objects:

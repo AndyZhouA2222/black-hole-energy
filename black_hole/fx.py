@@ -8,6 +8,8 @@ from . import presets as P
 from . import shaders as S
 
 SOLID_GUIDE = "solid_guide"
+HAZE_REVISION_KEY = "bh_haze_rev"
+HAZE_REVISION = "0818"
 
 
 def _sphere_mesh(name, radius, u_seg=24, v_seg=12):
@@ -81,18 +83,21 @@ def _vec_close(a, b, eps=1e-5):
 # ---------------------------------------------------------------------------
 
 def shared_haze_material(merge_count=0):
-    label = f"黑洞 · 融合体积雾 {merge_count} 0.8.9" if merge_count else "黑洞 · 体积雾 0.8.0"
+    label = f"黑洞 · 融合体积雾 {merge_count} 0.8.18" if merge_count else "黑洞 · 体积雾 0.8.18"
     tag = "merge_haze" if merge_count else "haze"
     original = bpy.data.materials.get(label)
-    if original and original.library is None and original.get(P.MATERIAL_TAG) == tag:
+    if original and original.library is None and original.get(P.MATERIAL_TAG) == tag \
+            and original.get(HAZE_REVISION_KEY) == HAZE_REVISION:
         return original
     if not merge_count:
         for mat in bpy.data.materials:
-            if mat.library is None and mat.get(P.MATERIAL_TAG) == tag:
+            if (mat.library is None and mat.get(P.MATERIAL_TAG) == tag
+                    and mat.get(HAZE_REVISION_KEY) == HAZE_REVISION):
                 return mat
 
     mat = bpy.data.materials.new(label)
     mat[P.MATERIAL_TAG] = tag
+    mat[HAZE_REVISION_KEY] = HAZE_REVISION
     mat.use_nodes = True
     mat.cycles.emission_sampling = "NONE"
     mat.cycles.volume_step_rate = 3.5
@@ -150,7 +155,11 @@ def shared_haze_material(merge_count=0):
     side_r = v("LENGTH", p) if merge_count else r
     side_bias = m("ADD", .45, m("MULTIPLY", .75, g.clamp01(m("ADD", m("DIVIDE", along, m("MAXIMUM", side_r, .5)), .35))))
 
-    field = m("MULTIPLY", m("MULTIPLY", inner_cut, outer_cut), m("MULTIPLY", m("MULTIPLY", plume_env, side_bias), wisps))
+    plume_side = m("MULTIPLY", plume_env, side_bias)
+    field = m("MULTIPLY", m("MULTIPLY", inner_cut, outer_cut), m("MULTIPLY", plume_side, wisps))
+    # 0.8.18: the noise only matters where the cheap envelope is non-zero. Used as a closure-mix
+    # factor below, Cycles jumps over both noise textures everywhere else (same pixels, fewer steps' cost).
+    occupied = m("GREATER_THAN", m("MULTIPLY", m("MULTIPLY", inner_cut, outer_cut), plume_side), 0.0)
 
     glow_col = g.attribute(P.GLOW_COL_ATTR, "Color")
     bright = g.attribute(P.BRIGHT)
@@ -174,11 +183,24 @@ def shared_haze_material(merge_count=0):
     ]).outputs["Volume"]
     vol = g.shader("AddShader", "纯自发光体积雾", em_vol, abs_vol)
     lp = g.node("ShaderNodeLightPath", "体积光路")
-    vol_gated = g.node("ShaderNodeMixShader", "跳过阴影体积步进",
-                       [(0, lp.outputs["Is Shadow Ray"]), (1, vol)]).outputs[0]
+    active = m("MULTIPLY", m("SUBTRACT", 1.0, lp.outputs["Is Shadow Ray"]), occupied)
+    vol_gated = g.node("ShaderNodeMixShader", "跳过阴影与空白体积步进",
+                       [(0, active), (2, vol)]).outputs[0]
     out = g.node("ShaderNodeOutputMaterial", "输出", [("Volume", vol_gated)])
     out.target = "CYCLES"
     return mat
+
+
+def _upgrade_haze_material(child):
+    """Swap a pre-0.8.18 single-hole haze material for the current one (same look, cheaper)."""
+    mesh = child.data
+    old = mesh.materials[0] if mesh is not None and len(mesh.materials) else None
+    if old is None or old.get(P.MATERIAL_TAG) != "haze" or old.get(HAZE_REVISION_KEY) == HAZE_REVISION:
+        return False
+    new = shared_haze_material()
+    mesh.materials[0] = new
+    _set_gn_material(child, "材质", new)
+    return True
 
 
 def create_haze(context, sphere, collection=None):
@@ -1405,6 +1427,8 @@ def sync_fx_children(sphere, force_full=False, scene=None, children_override=Non
             _sync_lighting_preview(child, sphere, role)
         elif role == "haze":
             dirty = _set_fx_enabled(child, haze_on, hide_viewport_override=(not haze_on) or vp_preview)
+            if haze_on:
+                dirty |= _upgrade_haze_material(child)
             if not _vec_close(child.get(P.GLOW_COL_ATTR), gc):
                 child[P.GLOW_COL_ATTR] = gc
                 dirty = True

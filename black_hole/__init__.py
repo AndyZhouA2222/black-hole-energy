@@ -2,11 +2,11 @@
 camera-aware disc clearance, smooth noise-free outline halo shells & FX, rainbow rim accent (彩边强度),
 per-seed nebula variation & swappable nebula image (星云图), balanced 360° halo & copper J accretion,
 analytic metaball merging with shape-following outer optics (融合), array/mirror copies (阵列/镜像),
-and collection management for 黑洞能源 0.8.17."""
+and collection management for 黑洞能源 0.8.18."""
 bl_info = {
     "name": "黑洞能源 · Black Hole",
     "author": "Codex",
-    "version": (0, 8, 17),
+    "version": (0, 8, 18),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 > 黑洞",
     "description": "多预设黑洞、贴球分色细弧、全圆光丝、融球融合、物体消散与任意物体轮廓光环",
@@ -21,6 +21,10 @@ import bmesh
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty, StringProperty
 
+# 0.8.18: reload the sub-modules only when this package is re-executed (F8 / addon re-enable).
+# "bpy" is always in locals() here, so the old check reloaded every module on the first import too.
+_RELOADING = "DIS" in locals()
+
 from . import presets as P
 from . import shaders as S
 from . import fx as FX
@@ -28,7 +32,7 @@ from . import collections as COL
 from . import groups as GRP
 from . import dissolve as DIS
 
-if "bpy" in locals():
+if _RELOADING:
     importlib.reload(P)
     importlib.reload(S)
     importlib.reload(FX)
@@ -1808,7 +1812,7 @@ _OBJECT_PROPS = (
         name="晶体置换", description="灰度高度贴图，通过凹凸隆起晶体面",
         type=bpy.types.Image, update=_on_param_update)),
     (P.CRYSTAL_SCALE, lambda: FloatProperty(
-        name="晶体缩放", description="值越大晶面和贴图越密",
+        name="晶体缩放", description="值越大晶面和贴图越密。超过 2 后只缓慢变密（8 约等于 3.5），保证图案仍看得清",
         min=0.25, max=8.0, default=1.0, update=_on_shader_value_update)),
     (P.CRYSTAL_RELIEF, lambda: FloatProperty(
         name="隆起强度", description="调节晶面凸起和棱边受光",
@@ -2009,14 +2013,36 @@ def _queue_scene_update(scene, updates=()):
         bpy.app.timers.register(_flush_scene_updates, first_interval=0.0)
 
 
+_OBJECT_COUNTS = {}
+_OWNED_KEYS = (P.TAG, ROLE, VERSION_TAG, P.OUTLINE_TAG)
+
+
+def _touches_black_holes(depsgraph):
+    for update in depsgraph.updates:
+        obj = update.id
+        if isinstance(obj, bpy.types.Object):
+            obj = obj.original
+            if any(key in obj for key in _OWNED_KEYS):
+                return True
+    return False
+
+
 @bpy.app.handlers.persistent
 def _on_depsgraph_update(scene, depsgraph):
     if _RECONCILING_COLS or depsgraph.mode != "VIEWPORT":
         return
     updates = {kind for kind in ("MATERIAL", "IMAGE", "SCENE", "OBJECT", "COLLECTION")
                if depsgraph.id_type_updated(kind)}
-    if updates and COL.find_root_collection(scene) is not None:
-        _queue_scene_update(scene, updates)
+    if not updates or COL.find_root_collection(scene) is None:
+        return
+    # 0.8.18: moving, editing or playing back objects that are not black holes, their helpers or
+    # outline targets needs no reconcile pass. Adding or deleting objects still does.
+    count = len(scene.objects)
+    same_count = _OBJECT_COUNTS.get(scene.name) == count
+    _OBJECT_COUNTS[scene.name] = count
+    if updates == {"OBJECT"} and same_count and not _touches_black_holes(depsgraph):
+        return
+    _queue_scene_update(scene, updates)
 
 
 @bpy.app.handlers.persistent
@@ -2058,6 +2084,7 @@ def unregister():
         if bpy.app.timers.is_registered(callback):
             bpy.app.timers.unregister(callback)
     _PENDING_SCENES.clear()
+    _OBJECT_COUNTS.clear()
     for hname, fn in _HANDLER_PAIRS:
         hlist = getattr(bpy.app.handlers, hname)
         if fn in hlist:
